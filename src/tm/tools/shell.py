@@ -36,7 +36,8 @@ class ShellTool(Tool[ShellParams]):
     description = (
         "Run a shell command and return its combined stdout/stderr. Output is "
         "truncated to the last 2000 lines or 50KB (the full output is saved to a "
-        "file); a non-zero exit code is reported as an error."
+        "file); a non-zero exit code is reported as an error. The command's "
+        "stdin is empty, so interactive prompts cannot be answered."
     )
     parameters_model = ShellParams
     execution_mode = "sequential"

@@ -96,6 +96,33 @@ async def test_stream_command_stops_when_a_daemon_inherits_stdout(tmp_path) -> N
                     os.kill(pid, 9)
 
 
+async def test_stream_command_closes_stdin(tmp_path) -> None:
+    # An interactive child must see EOF instead of stealing the TUI's keyboard.
+    result = await stream_command(
+        [
+            sys.executable,
+            "-c",
+            "import sys; print(repr(sys.stdin.readline()))",
+        ],
+        cwd=tmp_path,
+        timeout=10,
+    )
+    assert result.returncode == 0
+    assert result.output.strip() == "''"
+
+
+async def test_run_capture_closes_stdin() -> None:
+    stdout, _, returncode = await run_capture(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.write(repr(sys.stdin.readline()))",
+        ]
+    )
+    assert returncode == 0
+    assert stdout.strip() == b"''"
+
+
 async def test_stream_command_detaches_tool_processes_from_the_console(
     monkeypatch, tmp_path
 ) -> None:
@@ -112,9 +139,11 @@ async def test_stream_command_detaches_tool_processes_from_the_console(
     with pytest.raises(OSError):
         await stream_command(["cmd", "/c", "echo"], cwd=tmp_path)
     assert seen[0]["creationflags"] == 0x08000000
+    assert seen[0]["stdin"] == asyncio.subprocess.DEVNULL
 
     seen.clear()
     with pytest.raises(OSError):
         await stream_command(["cmd", "/c", "echo"], cwd=tmp_path, new_session=False)
     # Commands that need the controlling terminal keep it.
     assert seen[0]["creationflags"] == 0
+    assert seen[0]["stdin"] is None

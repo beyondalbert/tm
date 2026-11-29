@@ -90,6 +90,9 @@ async def run_capture(argv: list[str]) -> tuple[bytes, bytes, int | None]:
     """
     proc = await asyncio.create_subprocess_exec(
         *argv,
+        # No caller feeds input; an inherited console handle would let the
+        # child consume the TUI's keystrokes instead of leaving them to Textual.
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -130,12 +133,20 @@ async def stream_command(
     (for example ``sudo``, which reads the password from ``/dev/tty``). Those
     keep the console on Windows; every other command runs detached from it.
 
+    Detached commands also get an empty stdin. Inheriting the console input
+    handle would let an interactive child (for example a batch file that waits
+    for a menu choice) read the keystrokes meant for the TUI, so Esc and Ctrl+C
+    would stop working until that child exits.
+
     Raises :class:`OSError` when the process cannot be started.
     """
     creationflags = _CREATE_NO_WINDOW if os.name == "nt" and new_session else 0
     proc = await asyncio.create_subprocess_exec(
         *argv,
         cwd=str(cwd),
+        # A detached command must never read from the TUI's console; interactive
+        # commands opt in with new_session=False instead.
+        stdin=asyncio.subprocess.DEVNULL if new_session else None,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         start_new_session=new_session and os.name != "nt",
