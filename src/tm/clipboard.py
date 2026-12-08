@@ -10,6 +10,8 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import time
+from typing import Any
 
 
 def copy_to_clipboard(text: str) -> bool:
@@ -42,6 +44,18 @@ def _pipe(argv: list[str], text: str) -> bool:
     return completed.returncode == 0
 
 
+def _open_windows_clipboard(
+    user32: Any, *, attempts: int = 10, delay: float = 0.05
+) -> bool:
+    """Open the Windows clipboard, retrying while another process holds it."""
+    for attempt in range(attempts):
+        if user32.OpenClipboard(None):
+            return True
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    return False
+
+
 def _copy_windows(text: str) -> bool:
     import ctypes
 
@@ -59,11 +73,14 @@ def _copy_windows(text: str) -> bool:
     kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
     kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
     kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_bool
     user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.EmptyClipboard.restype = ctypes.c_bool
+    user32.CloseClipboard.restype = ctypes.c_bool
     user32.SetClipboardData.restype = ctypes.c_void_p
     user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
 
-    if not user32.OpenClipboard(None):
+    if not _open_windows_clipboard(user32):
         return False
     try:
         if not user32.EmptyClipboard():

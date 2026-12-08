@@ -1131,9 +1131,10 @@ class TMPromptApp(App[None]):
         if copy_to_clipboard(text):
             self.notify(_t("tui.copy_selection", label=label))
             return
-        # Fall back to OSC 52 for terminals that support it.
+        # Fall back to OSC 52 for terminals that support it. Textual cannot
+        # tell whether the terminal honours the escape, so do not claim success.
         self.copy_to_clipboard(text)
-        self.notify(_t("tui.copy_selection_osc52", label=label))
+        self.notify(_t("tui.copy_selection_osc52", label=label), severity="warning")
 
     def _last_reply(self) -> str:
         for message in reversed(self._agent.messages):

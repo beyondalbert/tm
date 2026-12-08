@@ -413,6 +413,30 @@ async def test_copy_selection_action_is_safe_without_selection() -> None:
         app.action_copy_selection()  # no selection: must not raise
 
 
+async def test_copy_fallback_warns_instead_of_claiming_success(monkeypatch) -> None:
+    agent = Agent(FAKE_MODEL, stream_fn=fake_stream_fn)
+    app = TMPromptApp(agent, FAKE_MODEL)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        notices: list[tuple[str, dict[str, object]]] = []
+        sent: list[str] = []
+        monkeypatch.setattr(app, "_last_reply", lambda: "hello")
+        monkeypatch.setattr("tm.tui.app.copy_to_clipboard", lambda text: False)
+        monkeypatch.setattr(app, "copy_to_clipboard", lambda text: sent.append(text))
+        monkeypatch.setattr(
+            app,
+            "notify",
+            lambda message, **kwargs: notices.append((message, kwargs)),
+        )
+
+        app.action_copy_selection()
+
+        assert sent == ["hello"]
+        assert len(notices) == 1
+        assert notices[0][1].get("severity") == "warning"
+        assert "OSC52" in notices[0][0]
+
+
 async def test_markdown_content_is_selectable() -> None:
     from textual.widgets import Static
 

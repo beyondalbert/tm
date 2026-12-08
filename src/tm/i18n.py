@@ -156,7 +156,10 @@ _STRINGS: dict[str, tuple[str, str]] = {
     ),
     "tui.resume_title": ("Resume session", "恢复会话"),
     "tui.copy_selection": ("copied {label}", "已复制{label}"),
-    "tui.copy_selection_osc52": ("copied {label} (OSC52)", "已复制{label}（OSC52）"),
+    "tui.copy_selection_osc52": (
+        "system clipboard unavailable; sent {label} via OSC52 (terminal support required)",
+        "系统剪贴板不可用，已通过 OSC52 发送{label}（需要终端支持）",
+    ),
     "tui.nothing_to_copy": ("nothing to copy", "没有可复制的内容"),
     "tui.selection": ("selection", "所选内容"),
     "tui.last_reply": ("last reply", "最后一条回复"),

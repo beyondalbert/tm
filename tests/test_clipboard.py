@@ -24,6 +24,34 @@ def test_windows_path_uses_the_native_backend(monkeypatch) -> None:
     assert captured == ["hello"]
 
 
+def test_windows_clipboard_retries_while_it_is_locked(monkeypatch) -> None:
+    from tm.clipboard import _open_windows_clipboard
+
+    calls: list[object] = []
+    sleeps: list[float] = []
+
+    class FakeUser32:
+        def OpenClipboard(self, handle: object) -> bool:
+            calls.append(handle)
+            return len(calls) >= 3
+
+    monkeypatch.setattr("tm.clipboard.time.sleep", sleeps.append)
+    assert _open_windows_clipboard(FakeUser32(), attempts=3, delay=0.01) is True
+    assert calls == [None, None, None]
+    assert sleeps == [0.01, 0.01]
+
+
+def test_windows_clipboard_returns_false_when_it_stays_locked(monkeypatch) -> None:
+    from tm.clipboard import _open_windows_clipboard
+
+    class FakeUser32:
+        def OpenClipboard(self, handle: object) -> bool:
+            return False
+
+    monkeypatch.setattr("tm.clipboard.time.sleep", lambda delay: None)
+    assert _open_windows_clipboard(FakeUser32(), attempts=2, delay=0.01) is False
+
+
 def test_linux_falls_back_to_a_clipboard_tool(monkeypatch) -> None:
     class FakeSys:
         platform = "linux"
