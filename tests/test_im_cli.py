@@ -341,6 +341,76 @@ def test_config_setup_alias_still_works(tmp_path: Path, monkeypatch) -> None:
     assert load_im_settings(path, apply_env=False).model == "deepseek-chat"
 
 
+def test_model_setup_replaces_existing_model_key_without_rekey(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from unittest.mock import patch
+
+    from tm.config import load_credentials, save_credential
+
+    monkeypatch.setenv("TM_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    save_credential("deepseek", "sk-old-key")
+    _create(tmp_path)
+
+    with patch("tm.im.cli.typer.prompt", return_value="sk-new-key") as prompt:
+        result = runner.invoke(
+            app,
+            [
+                "config",
+                "model",
+                "setup",
+                "--config",
+                "alice",
+                "-p",
+                "deepseek",
+                "-m",
+                "deepseek-chat",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert prompt.call_args.kwargs["hide_input"] is True
+    assert load_credentials()["deepseek"] == "sk-new-key"
+    assert "replacing the stored model key" in result.output
+    assert "no model API key" not in result.output
+    assert "sk-old-key" not in result.output
+    assert "sk-new-key" not in result.output
+
+
+def test_model_setup_keeps_existing_model_key_when_blank(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from unittest.mock import patch
+
+    from tm.config import load_credentials, save_credential
+
+    monkeypatch.setenv("TM_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    save_credential("deepseek", "sk-old-key")
+    _create(tmp_path)
+
+    with patch("tm.im.cli.typer.prompt", return_value=""):
+        result = runner.invoke(
+            app,
+            [
+                "config",
+                "model",
+                "setup",
+                "--config",
+                "alice",
+                "-p",
+                "deepseek",
+                "-m",
+                "deepseek-chat",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert load_credentials()["deepseek"] == "sk-old-key"
+    assert "model key = configured" in result.output
+
+
 def test_model_setup_rekey_replaces_existing_model_key(
     tmp_path: Path, monkeypatch
 ) -> None:

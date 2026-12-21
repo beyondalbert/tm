@@ -817,7 +817,9 @@ def model_setup(
         True, "--login/--no-login", help="Prompt for missing model/tm_im API keys."
     ),
     rekey: bool = typer.Option(
-        False, "--rekey", help="Prompt for a new model key even if one is configured."
+        False,
+        "--rekey",
+        help="Prompt for a new model key with visible input even if one is configured.",
     ),
 ) -> None:
     """Interactively choose the reply provider/model and store missing keys.
@@ -839,20 +841,27 @@ def model_setup(
 
     key_required = bool(preset.api_key_env) or not is_localhost_url(preset.base_url)
     has_model_key = registry.provider_key_present(provider_id)
-    if login and key_required and (not has_model_key or rekey):
+    if login and key_required:
         if has_model_key:
             console.print(
-                f"[dim]replacing the stored model key for {provider_id}[/dim]"
+                f"[dim]replacing the stored model key for {provider_id} "
+                "(blank to keep current)[/dim]"
             )
-        sources = "credentials.toml"
-        if preset.api_key_env:
-            sources += " or " + ", ".join(preset.api_key_env)
-        console.print(
-            f"[yellow]no model API key for {provider_id}[/yellow] "
-            f"(checked {sources})"
-        )
+        else:
+            sources = "credentials.toml"
+            if preset.api_key_env:
+                sources += " or " + ", ".join(preset.api_key_env)
+            console.print(
+                f"[yellow]no model API key for {provider_id}[/yellow] "
+                f"(checked {sources})"
+            )
+        prompt_text = f"Paste the model API key for {provider_id} (blank to skip)"
+        if has_model_key:
+            prompt_text = (
+                f"Paste a new model API key for {provider_id} (blank to keep current)"
+            )
         key = typer.prompt(
-            f"Paste the model API key for {provider_id} (blank to skip)",
+            prompt_text,
             hide_input=not rekey,
             default="",
             show_default=False,
@@ -921,7 +930,9 @@ def config_setup_alias(
         True, "--login/--no-login", help="Prompt for missing model/tm_im API keys."
     ),
     rekey: bool = typer.Option(
-        False, "--rekey", help="Prompt for a new model key even if one is configured."
+        False,
+        "--rekey",
+        help="Prompt for a new model key with visible input even if one is configured.",
     ),
 ) -> None:
     """Deprecated alias for `tm im config model setup`."""
