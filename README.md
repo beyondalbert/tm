@@ -183,12 +183,20 @@ The interactive helper writes these files for you:
 
 ```bash
 tm models add                 # add a custom OpenAI-compatible model (local or hosted)
-tm models edit local          # change an existing provider (values pre-filled)
+tm models edit local          # change provider fields (base URL, key env, default model)
+tm models edit-model local my-model --reasoning  # change one model's metadata
 tm models delete local        # remove a provider (and clear it as the default if set)
-tm models list                # show providers defined in models.toml
+tm models list                # show providers and per-model metadata
 tm models sync deepseek       # fetch the provider's /models list and replace stale entries
 tm models sync deepseek --append  # add new models but keep entries the server omitted
 ```
+
+`tm models edit-model <provider> <model>` edits one existing model entry and
+leaves the provider default and `settings.toml` untouched unless `--default` is
+given. `--reasoning` / `--no-reasoning` sets the model's `reasoning` flag;
+omitting it keeps the current value. `--context-window`, `--max-tokens`, and
+`--rename` update the other model fields. `tm models list` prints each model's
+`reasoning`, `context`, and `max_tokens` values plus a `[default]` marker.
 
 `sync` mirrors the server list by writing `models_mode = "replace"`, so models
 removed upstream disappear from `tm --list-models`. Existing context-window,
@@ -582,6 +590,17 @@ the level to `reasoning_effort` (OpenAI-compatible), an extended-thinking
 (Google). Not every model supports every level; for example, Gemini 2.5 Pro
 cannot disable thinking. Change it live with `/thinking off` (saved to
 `settings.toml`) or `/settings`.
+
+For a custom model, mark it as reasoning-enabled in `models.toml` with:
+
+```bash
+tm models edit-model local_llm DeepSeek-V4.1-Flash-1214 --reasoning --yes
+tm models list    # verify reasoning=true and the context/max token values
+```
+
+Use `--no-reasoning` to turn the flag off, or omit it to keep the current value.
+`--default` additionally makes that model the provider and `settings.toml`
+default; without it, editing a non-default model leaves the defaults unchanged.
 
 Automatic compaction runs before a prompt when the estimated context exceeds
 `context_window * compact_threshold` (or `compact_max_tokens`, whichever is

@@ -128,6 +128,10 @@ cache_retention = "short"
 - `env_probe = false` 可去掉系统提示词里的本机环境摘要。
 - `cache_retention = "long"` 适合长会话（Anthropic 1h 缓存）；OpenAI 兼容网关
   是否支持取决于服务端。
+- `thinking`（`auto | off | low | medium | high`）只对模型目录或 `models.toml`
+  中标记为 `reasoning = true` 的模型生效。自定义模型可用
+  `tm models edit-model <provider> <model> --reasoning --yes` 标记，再用
+  `tm models list` 确认；不传该参数会保留原值，`--no-reasoning` 可关闭。
 - 不想手改文件：TUI 里运行 `/settings`，或控制台里用编号方式修改。
 
 ## 5. 验证

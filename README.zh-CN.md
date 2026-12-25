@@ -173,12 +173,19 @@ provider（任意 OpenAI 兼容、Anthropic 或 Google 端点）或额外模型�
 
 ```bash
 tm models add                 # 添加自定义 OpenAI 兼容模型（本地或托管均可）
-tm models edit local          # 修改已有 provider（自动预填当前值）
+tm models edit local          # 修改 provider 字段（base URL、key 环境变量、默认模型）
+tm models edit-model local my-model --reasoning  # 修改单个模型的元数据
 tm models delete local        # 删除 provider（若为默认则一并清除）
-tm models list                # 查看 models.toml 中的 provider
+tm models list                # 查看 provider 及每个模型的元数据
 tm models sync deepseek       # 拉取该渠道的 /models 列表，替换过期模型
 tm models sync deepseek --append  # 只追加新模型，保留服务端未返回的条目
 ```
+
+`tm models edit-model <provider> <model>` 只修改指定的已有模型条目，除非显式传
+`--default`，否则不会改动 provider 默认模型和 `settings.toml`。`--reasoning` /
+`--no-reasoning` 设置模型的 `reasoning` 标记，不传则保留原值；`--context-window`、
+`--max-tokens`、`--rename` 修改其它模型字段。`tm models list` 会显示每个模型的
+`reasoning`、`context`、`max_tokens` 以及 `[default]` 标记。
 
 `sync` 默认写入 `models_mode = "replace"`，以服务端列表为准，因此上游已下线的
 模型会从 `tm --list-models` 中消失。仍然存在的模型会保留原有的上下文窗口、
@@ -502,6 +509,16 @@ language = "auto"              # 界面语言：en | zh | auto（也可 --lang�
 扩展思考 `budget_tokens`，或 Google 的 `thinking_config.thinking_budget`。并非所有
 模型都支持所有级别（例如 Gemini 2.5 Pro 无法关闭思考）。可用 `/thinking off`
 即时切换并写入 `settings.toml`，或在 `/settings` 中修改。
+
+自定义模型可在 `models.toml` 里标记为推理模型：
+
+```bash
+tm models edit-model local_llm DeepSeek-V4.1-Flash-1214 --reasoning --yes
+tm models list    # 确认 reasoning=true 以及 context/max_tokens
+```
+
+用 `--no-reasoning` 关闭该标记，不传则保留原值。加 `--default` 才会同时把该模型
+设为 provider 和 `settings.toml` 的默认模型；不加时编辑非默认模型不会改动默认项。
 
 当估算上下文超过 `context_window * compact_threshold`（或更小的 `compact_max_tokens`）时，
 会在发送提示词前自动压缩。`compact_max_tokens` 默认为 `0`，即只用窗口比例：1M 窗口的

@@ -135,6 +135,11 @@ Notes:
 - `env_probe = false` removes the machine summary from the system prompt.
 - `cache_retention = "long"` suits long sessions (Anthropic 1h cache); support
   for OpenAI-compatible gateways depends on the server.
+- `thinking` (`auto | off | low | medium | high`) applies only to models marked
+  `reasoning = true` in the catalog or `models.toml`. For a custom model, mark
+  it with `tm models edit-model <provider> <model> --reasoning --yes` and verify
+  with `tm models list`. Omit the flag to keep the current value; use
+  `--no-reasoning` to turn it off.
 - To avoid editing the file: run `/settings` in the TUI, or use the numbered
   editor in the plain console.
 
