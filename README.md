@@ -201,6 +201,12 @@ omitting it keeps the current value. `--context-window`, `--max-tokens`, and
 `sync` mirrors the server list by writing `models_mode = "replace"`, so models
 removed upstream disappear from `tm --list-models`. Existing context-window,
 token-limit, cost, and custom fields are kept for model ids that still exist.
+When the provider's `/models` response exposes reasoning capability metadata
+(such as OpenRouter `supported_parameters`, Google `thinking`, or a generic
+`reasoning` / `supports_reasoning` field), `sync` updates the model's
+`reasoning` flag too. If the server does not report it, existing values are kept
+and new models default to `false`; set it manually with
+`tm models edit-model <provider> <model> --reasoning`.
 
 ```toml
 [providers.myprovider]

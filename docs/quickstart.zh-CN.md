@@ -185,7 +185,8 @@ tm --model my-model
 `tm models edit-model myprovider my-model --reasoning`（模型元数据）/
 `tm models delete myprovider` 可管理 `models.toml`。服务端模型列表变化后，用
 `tm models sync myprovider` 重新拉取；加 `--append` 可保留服务端未返回的条目。
-内置 provider 也可直接同步。
+内置 provider 也可直接同步。若服务端 `/models` 响应包含推理能力字段，`sync`
+会同步 `reasoning` 标记；未返回时保留现有值，新模型默认 `false`。
 
 ### 通过 SSH / Xshell 使用 TUI
 

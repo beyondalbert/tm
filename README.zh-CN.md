@@ -189,7 +189,11 @@ tm models sync deepseek --append  # 只追加新模型，保留服务端未返�
 
 `sync` 默认写入 `models_mode = "replace"`，以服务端列表为准，因此上游已下线的
 模型会从 `tm --list-models` 中消失。仍然存在的模型会保留原有的上下文窗口、
-输出上限、价格和自定义字段。
+输出上限、价格和自定义字段。如果服务端的 `/models` 响应包含推理能力字段
+（例如 OpenRouter 的 `supported_parameters`、Google 的 `thinking`，或通用的
+`reasoning` / `supports_reasoning`），`sync` 也会同步模型的 `reasoning` 标记；
+服务端未返回时保留现有值，新模型默认 `false`，可用
+`tm models edit-model <provider> <model> --reasoning` 手动设置。
 
 ```toml
 [providers.myprovider]

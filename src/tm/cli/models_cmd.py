@@ -188,8 +188,51 @@ def _request_json(url: str, headers: dict[str, str], timeout: float) -> Any:
         ) from exc
 
 
-def _extract_model_ids(payload: Any, *, google: bool = False) -> list[str]:
-    """Read model ids from the common list shapes used by these APIs."""
+def _entry_reasoning(entry: dict) -> bool | None:
+    """Read a reasoning/thinking capability flag from one /models entry."""
+    for key in ("reasoning", "supports_reasoning", "supports_thinking", "thinking"):
+        if key not in entry:
+            continue
+        value = entry[key]
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.lower() in ("true", "false"):
+            return value.lower() == "true"
+        if isinstance(value, dict):
+            for nested in ("supported", "enabled", "default"):
+                if isinstance(value.get(nested), bool):
+                    return bool(value[nested])
+
+    capabilities = entry.get("capabilities")
+    if isinstance(capabilities, dict):
+        for key in ("reasoning", "thinking"):
+            value = capabilities.get(key)
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, dict):
+                for nested in ("supported", "enabled"):
+                    if isinstance(value.get(nested), bool):
+                        return bool(value[nested])
+
+    params = entry.get("supported_parameters")
+    if isinstance(params, (list, tuple)):
+        lowered = {str(item).lower() for item in params}
+        if "reasoning" in lowered or "include_reasoning" in lowered:
+            return True
+        if lowered:
+            return False
+
+    for key in ("features", "tags"):
+        values = entry.get(key)
+        if isinstance(values, (list, tuple)):
+            lowered = {str(item).lower() for item in values}
+            if "reasoning" in lowered or "thinking" in lowered:
+                return True
+    return None
+
+
+def _extract_model_entries(payload: Any, *, google: bool = False) -> list[dict]:
+    """Read model ids and optional reasoning metadata from /models payloads."""
     if isinstance(payload, list):
         entries: list[Any] = payload
     elif isinstance(payload, dict):
@@ -203,9 +246,10 @@ def _extract_model_ids(payload: Any, *, google: bool = False) -> list[str]:
     else:
         entries = []
 
-    result: list[str] = []
+    result: list[dict] = []
     seen: set[str] = set()
     for entry in entries:
+        reasoning: bool | None = None
         if isinstance(entry, str):
             model_id = entry
         elif isinstance(entry, dict):
@@ -215,20 +259,28 @@ def _extract_model_ids(payload: Any, *, google: bool = False) -> list[str]:
                     continue
             raw_id = entry.get("id") or entry.get("name")
             model_id = str(raw_id) if raw_id is not None else ""
+            reasoning = _entry_reasoning(entry)
         else:
             continue
         if model_id.startswith("models/"):
             model_id = model_id[len("models/") :]
         if model_id and model_id not in seen:
             seen.add(model_id)
-            result.append(model_id)
+            item: dict = {"id": model_id}
+            if reasoning is not None:
+                item["reasoning"] = reasoning
+            result.append(item)
     return result
 
 
-def fetch_model_ids(
+def _extract_model_ids(payload: Any, *, google: bool = False) -> list[str]:
+    """Read model ids from the common list shapes used by these APIs."""
+    return [entry["id"] for entry in _extract_model_entries(payload, google=google)]
+
+
+def _fetch_model_payload(
     preset: ProviderPreset, api_key: str | None, *, timeout: float = _SYNC_TIMEOUT
-) -> list[str]:
-    """Fetch the current model ids for a provider."""
+) -> tuple[Any, bool]:
     headers = {"Accept": "application/json"}
     if preset.api == "openai-completions":
         if not preset.base_url:
@@ -236,7 +288,7 @@ def fetch_model_ids(
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         payload = _request_json(_join_url(preset.base_url, "models"), headers, timeout)
-        return _extract_model_ids(payload)
+        return payload, False
 
     if preset.api == "anthropic-messages":
         if api_key:
@@ -244,7 +296,7 @@ def fetch_model_ids(
         headers["anthropic-version"] = _ANTHROPIC_VERSION
         base = preset.base_url or "https://api.anthropic.com"
         payload = _request_json(_versioned_url(base, "v1", "models"), headers, timeout)
-        return _extract_model_ids(payload)
+        return payload, False
 
     if preset.api == "google-generative-ai":
         base = preset.base_url or _GOOGLE_DEFAULT_BASE
@@ -253,11 +305,28 @@ def fetch_model_ids(
         if api_key:
             query["key"] = api_key
         payload = _request_json(f"{url}?{urllib.parse.urlencode(query)}", headers, timeout)
-        return _extract_model_ids(payload, google=True)
+        return payload, True
 
     raise ModelSyncError(
         f"provider '{preset.id}' uses api '{preset.api}', which does not support sync"
     )
+
+
+def fetch_model_entries(
+    preset: ProviderPreset, api_key: str | None, *, timeout: float = _SYNC_TIMEOUT
+) -> list[dict]:
+    """Fetch model ids and any reasoning metadata exposed by the provider."""
+    payload, google = _fetch_model_payload(preset, api_key, timeout=timeout)
+    return _extract_model_entries(payload, google=google)
+
+
+def fetch_model_ids(
+    preset: ProviderPreset, api_key: str | None, *, timeout: float = _SYNC_TIMEOUT
+) -> list[str]:
+    """Fetch the current model ids for a provider."""
+    return [
+        entry["id"] for entry in fetch_model_entries(preset, api_key, timeout=timeout)
+    ]
 
 
 def _model_entry(model: Model) -> dict:
@@ -281,12 +350,15 @@ def sync_provider(
     *,
     preset: ProviderPreset,
     append: bool = False,
+    metadata: dict[str, dict] | None = None,
 ) -> Path:
     """Write a provider model list to ``models.toml``.
 
     The default mode mirrors the server list and sets ``models_mode = "replace"``
     so stale built-in entries disappear. ``append`` keeps models that the
-    server did not return and removes the replace marker.
+    server did not return and removes the replace marker. ``metadata`` may carry
+    per-model capability fields (currently ``reasoning``) reported by the
+    server; values not reported there keep the existing or catalog setting.
     """
     data = read_toml(path) if path.exists() else {}
     providers = data.get("providers")
@@ -318,6 +390,9 @@ def sync_provider(
             entry.setdefault("context_window", DEFAULT_CONTEXT_WINDOW)
             entry.setdefault("max_tokens", DEFAULT_MAX_TOKENS)
             entry.setdefault("reasoning", False)
+        server_reasoning = (metadata or {}).get(model_id, {}).get("reasoning")
+        if isinstance(server_reasoning, bool):
+            entry["reasoning"] = server_reasoning
         entry["id"] = model_id
         new_models.append(entry)
 
@@ -946,9 +1021,20 @@ def sync_models(
         raise typer.Exit(code=1)
 
     try:
-        model_ids = fetch_model_ids(preset, _provider_api_key(preset), timeout=timeout)
+        entries = fetch_model_entries(preset, _provider_api_key(preset), timeout=timeout)
+        model_ids = [entry["id"] for entry in entries]
+        metadata = {
+            str(entry["id"]): entry
+            for entry in entries
+            if isinstance(entry.get("reasoning"), bool)
+        }
         path = sync_provider(
-            models_path(), provider, model_ids, preset=preset, append=append
+            models_path(),
+            provider,
+            model_ids,
+            preset=preset,
+            append=append,
+            metadata=metadata,
         )
     except ModelSyncError as exc:
         console.print(f"[red]{exc}[/red]")
@@ -960,6 +1046,12 @@ def sync_models(
     console.print(
         f"synced {len(model_ids)} model(s) for '{provider}' ({mode}) into [bold]{path}[/bold]"
     )
+    if metadata:
+        console.print(f"reasoning metadata from server: {len(metadata)} model(s)")
+    else:
+        console.print(
+            "server did not report reasoning metadata; existing values kept"
+        )
     console.print("verify with: [bold]tm --list-models[/bold]")
 
 
@@ -1034,6 +1126,7 @@ __all__ = [
     "edit_model",
     "edit_model_entry",
     "edit_provider_entry",
+    "fetch_model_entries",
     "fetch_model_ids",
     "list_local",
     "merge_provider",

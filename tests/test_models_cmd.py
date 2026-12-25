@@ -8,12 +8,14 @@ from typer.testing import CliRunner
 from tm.ai.catalog import ProviderPreset
 from tm.ai.types import Model
 from tm.cli.models_cmd import (
+    _extract_model_entries,
     _extract_model_ids,
     app,
     build_provider,
     clear_default_if_matches,
     edit_model_entry,
     edit_provider_entry,
+    fetch_model_entries,
     fetch_model_ids,
     merge_provider,
     remove_provider,
@@ -220,6 +222,45 @@ def test_extract_model_ids_openai_and_google_shapes() -> None:
     assert _extract_model_ids(google, google=True) == ["gemini-chat"]
 
 
+def test_extract_model_entries_reads_reasoning_shapes() -> None:
+    payload = {
+        "data": [
+            {"id": "a", "reasoning": True},
+            {"id": "b", "supported_parameters": ["temperature", "reasoning"]},
+            {"id": "c", "supported_parameters": ["temperature"]},
+            {"id": "d", "capabilities": {"reasoning": True}},
+            {"id": "e", "thinking": {"supported": True}},
+            {"id": "f"},
+        ]
+    }
+    by_id = {entry["id"]: entry for entry in _extract_model_entries(payload)}
+    assert by_id["a"]["reasoning"] is True
+    assert by_id["b"]["reasoning"] is True
+    assert by_id["c"]["reasoning"] is False
+    assert by_id["d"]["reasoning"] is True
+    assert by_id["e"]["reasoning"] is True
+    assert "reasoning" not in by_id["f"]
+
+
+def test_extract_model_entries_google_thinking() -> None:
+    payload = {
+        "models": [
+            {
+                "name": "models/gemini-thinking",
+                "supportedGenerationMethods": ["generateContent"],
+                "thinking": True,
+            },
+            {
+                "name": "models/gemini-plain",
+                "supportedGenerationMethods": ["generateContent"],
+            },
+        ]
+    }
+    entries = _extract_model_entries(payload, google=True)
+    assert entries[0] == {"id": "gemini-thinking", "reasoning": True}
+    assert entries[1] == {"id": "gemini-plain"}
+
+
 def test_fetch_model_ids_openai_compatible(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict = {}
 
@@ -238,6 +279,30 @@ def test_fetch_model_ids_openai_compatible(monkeypatch: pytest.MonkeyPatch) -> N
     assert seen["url"] == "https://api.example.com/v1/models"
     assert seen["headers"]["Authorization"] == "Bearer sk-test"
     assert seen["timeout"] == 5
+
+
+def test_fetch_model_entries_keeps_reasoning_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_request(url: str, headers: dict[str, str], timeout: float) -> dict:
+        return {
+            "data": [
+                {"id": "thinking", "reasoning": True},
+                {"id": "plain"},
+            ]
+        }
+
+    monkeypatch.setattr("tm.cli.models_cmd._request_json", fake_request)
+    preset = ProviderPreset(
+        id="p",
+        name="P",
+        base_url="https://api.example.com/v1",
+        models=(),
+    )
+    assert fetch_model_entries(preset, None, timeout=5) == [
+        {"id": "thinking", "reasoning": True},
+        {"id": "plain"},
+    ]
 
 
 def test_sync_provider_mirrors_server_and_preserves_metadata(tmp_path: Path) -> None:
@@ -302,6 +367,76 @@ id = "old"
     assert "models_mode" not in provider
     assert provider["default_model"] == "old"
     assert [item["id"] for item in provider["models"]] == ["fresh", "old"]
+
+
+def test_sync_provider_applies_server_reasoning_metadata(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    path.write_text(
+        """[providers.deepseek]
+default_model = "kept"
+
+[[providers.deepseek.models]]
+id = "kept"
+reasoning = true
+
+[[providers.deepseek.models]]
+id = "manual"
+reasoning = true
+""",
+        encoding="utf-8",
+    )
+    preset = _sync_preset(
+        Model(id="kept", provider="deepseek", reasoning=True),
+        Model(id="fresh", provider="deepseek"),
+    )
+    sync_provider(
+        path,
+        "deepseek",
+        ["fresh", "kept", "manual"],
+        preset=preset,
+        metadata={
+            "fresh": {"reasoning": True},
+            "kept": {"reasoning": False},
+        },
+    )
+    provider = read_toml(path)["providers"]["deepseek"]
+    by_id = {item["id"]: item for item in provider["models"]}
+    assert by_id["fresh"]["reasoning"] is True
+    assert by_id["kept"]["reasoning"] is False
+    assert by_id["manual"]["reasoning"] is True
+
+
+def test_sync_models_cli_passes_reasoning_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models_file = tmp_path / "models.toml"
+    models_file.write_text(
+        """[providers.deepseek]
+api = "openai-completions"
+base_url = "https://api.deepseek.com/v1"
+""",
+        encoding="utf-8",
+    )
+    preset = _sync_preset(Model(id="fresh", provider="deepseek"))
+    monkeypatch.setattr("tm.cli.models_cmd.models_path", lambda: models_file)
+    monkeypatch.setattr(
+        "tm.cli.models_cmd.load_presets", lambda _dir: {"deepseek": preset}
+    )
+    monkeypatch.setattr("tm.cli.models_cmd._provider_api_key", lambda _preset: None)
+    monkeypatch.setattr(
+        "tm.cli.models_cmd.fetch_model_entries",
+        lambda _preset, _key, timeout=20.0: [
+            {"id": "fresh", "reasoning": True},
+            {"id": "plain"},
+        ],
+    )
+    result = runner.invoke(app, ["sync", "deepseek"])
+    assert result.exit_code == 0, result.output
+    assert "reasoning metadata from server: 1 model(s)" in result.output
+    provider = read_toml(models_file)["providers"]["deepseek"]
+    by_id = {item["id"]: item for item in provider["models"]}
+    assert by_id["fresh"]["reasoning"] is True
+    assert by_id["plain"]["reasoning"] is False
 
 
 def test_sync_provider_uses_default_when_present(tmp_path: Path) -> None:

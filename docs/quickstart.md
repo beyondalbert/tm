@@ -195,7 +195,9 @@ Manage `models.toml` with `tm models list`, `tm models edit myprovider`
 (model metadata), and `tm models delete myprovider`. Run
 `tm models sync myprovider` after the endpoint changes its model list; use
 `--append` to keep entries the server does not return. Built-in provider lists
-can be synced the same way.
+can be synced the same way. If the server's `/models` response reports reasoning
+capability metadata, `sync` updates the `reasoning` flag; otherwise existing
+values are kept and new models default to `false`.
 
 ### TUI over SSH / Xshell
 
