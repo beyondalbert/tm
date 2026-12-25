@@ -12,6 +12,7 @@ from tm.ai.types import (
     TextContent,
     TextDeltaEvent,
     ThinkingContent,
+    ThinkingDeltaEvent,
     ToolCall,
     ToolResultMessage,
     Usage,
@@ -780,6 +781,84 @@ async def test_repeated_tool_calls_get_a_nudge_before_stopping() -> None:
         event.text for event in events if isinstance(event, AgentNoticeEvent)
     ]
     assert any("try another approach" in text for text in notices)
+
+
+async def test_near_identical_tool_calls_with_changing_counters_stop_the_run() -> None:
+    class CommandParams(BaseModel):
+        command: str
+
+    class FixedOutputTool(Tool[CommandParams]):
+        name = "shell"
+        description = "Return the same output for every call."
+        parameters_model = CommandParams
+
+        async def execute(
+            self, call_id: str, args: CommandParams, ctx: ToolContext
+        ) -> ToolResult:
+            return text_result("hits 0")
+
+    calls = {"n": 0}
+
+    def stream_fn(model, context, options) -> EventStream:
+        calls["n"] += 1
+        return make_stream(
+            AssistantMessage(
+                tool_calls=[
+                    ToolCall(
+                        id=f"t{calls['n']}",
+                        name="shell",
+                        arguments={
+                            "command": f"logcat -d > _lp{calls['n']}.txt"
+                        },
+                    )
+                ],
+                stop_reason="tool_use",
+            )
+        )
+
+    agent = Agent(
+        MODEL,
+        stream_fn=stream_fn,
+        tools=[FixedOutputTool()],
+        max_turns=20,
+        max_repeated_tool_calls=3,
+        max_loop_nudges=0,
+    )
+
+    await agent.prompt("go")
+
+    assert calls["n"] == 3
+    assert agent.last_stop_reason == "loop"
+
+
+async def test_streaming_thinking_repetition_stops_the_run() -> None:
+    thinking = "Let me run.\n" * 200
+
+    def stream_fn(model, context, options) -> EventStream:
+        stream: EventStream = EventStream()
+        first = AssistantMessage(content=[ThinkingContent(thinking=thinking[:200])])
+        stream.push(StartEvent(partial=first))
+        for end in range(600, len(thinking) + 1, 200):
+            partial = AssistantMessage(
+                content=[ThinkingContent(thinking=thinking[:end])]
+            )
+            stream.push(
+                ThinkingDeltaEvent(
+                    partial=partial, delta=thinking[end - 200 : end]
+                )
+            )
+        final = AssistantMessage(
+            content=[ThinkingContent(thinking=thinking)], stop_reason="stop"
+        )
+        stream.push(DoneEvent(partial=final, message=final))
+        stream.end(final)
+        return stream
+
+    agent = Agent(MODEL, stream_fn=stream_fn, max_turns=5)
+
+    await agent.prompt("go")
+
+    assert agent.last_stop_reason == "loop"
 
 
 async def test_repeated_tool_calls_far_apart_do_not_stop_the_run() -> None:

@@ -8,7 +8,12 @@ from tm.ai.types import (
     ToolResultMessage,
     UserMessage,
 )
-from tm.core.messages import is_looping_text, repair_tool_messages, strip_loop_output
+from tm.core.messages import (
+    is_looping_text,
+    repair_tool_messages,
+    strip_loop_output,
+    tool_call_signature,
+)
 
 
 def test_orphan_tool_result_is_dropped() -> None:
@@ -219,3 +224,48 @@ def test_repair_keeps_two_identical_groups() -> None:
             )
         )
     assert repair_tool_messages(messages) == messages
+
+
+def test_tool_call_signature_ignores_volatile_numbers() -> None:
+    first = ToolCall(
+        id="t1",
+        name="shell",
+        arguments={"command": "logcat -d > _lp10.txt"},
+    )
+    second = ToolCall(
+        id="t2",
+        name="shell",
+        arguments={"command": "logcat -d > _lp11.txt"},
+    )
+    assert tool_call_signature(first) == tool_call_signature(second)
+
+
+def test_repair_collapses_near_identical_tool_groups() -> None:
+    messages: list[Message] = [UserMessage(content="go")]
+    for index in range(1, 4):
+        messages.append(
+            AssistantMessage(
+                tool_calls=[
+                    ToolCall(
+                        id=f"t{index}",
+                        name="shell",
+                        arguments={"command": f"logcat > _lp{index}.txt"},
+                    )
+                ]
+            )
+        )
+        messages.append(
+            ToolResultMessage(
+                tool_call_id=f"t{index}",
+                tool_name="shell",
+                content=[TextContent(text="hits 0")],
+            )
+        )
+    repaired = repair_tool_messages(messages)
+    kept_calls = [
+        call
+        for message in repaired
+        if isinstance(message, AssistantMessage)
+        for call in message.tool_calls
+    ]
+    assert [call.id for call in kept_calls] == ["t1"]

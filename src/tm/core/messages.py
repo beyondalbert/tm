@@ -31,9 +31,40 @@ _PLAN_PREFIXES = ("let me", "let's", "i'll", "让我", "我来", "我准备")
 _PLANNING_LINES = 8
 _NORMALIZED_LINE_REPEATS = 3
 
+#: Tokens that vary between otherwise identical calls: sequential counters,
+#: timestamps, temporary-file suffixes, UUIDs, and long hexadecimal ids.
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_LONG_HEX_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
+_DIGITS_RE = re.compile(r"\d+")
+
 
 def _normalized_line(line: str) -> str:
     return re.sub(r"[\s!.,;:…]+", " ", line.strip().lower()).strip()
+
+
+def _normalize_argument_value(value: object) -> object:
+    """Replace volatile numeric tokens inside string arguments.
+
+    Models evading repeat detection often change only an output filename
+    counter or a timestamp (``_lp10.txt`` -> ``_lp11.txt``). Normalizing digits
+    in strings makes those calls share one signature while leaving numeric
+    schema fields and non-string arguments untouched.
+    """
+    if isinstance(value, str):
+        text = _UUID_RE.sub("#", value)
+        text = _LONG_HEX_RE.sub("#", text)
+        return _DIGITS_RE.sub("#", text)
+    if isinstance(value, list):
+        return [_normalize_argument_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _normalize_argument_value(item) for key, item in value.items()}
+    return value
+
+
+def tool_call_signature(call: ToolCall) -> str:
+    """Stable signature for a call, insensitive to volatile numeric suffixes."""
+    normalized = _normalize_argument_value(call.arguments)
+    return call.name + "|" + json.dumps(normalized, sort_keys=True, ensure_ascii=False)
 
 
 def is_looping_text(text: str) -> bool:
@@ -106,9 +137,8 @@ def repair_tool_messages(messages: list[Message]) -> list[Message]:
 
 
 def _tool_group_key(call: ToolCall, result: ToolResultMessage) -> str:
-    arguments = json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)
     digest = hashlib.sha1(result.text().encode("utf-8", errors="replace")).hexdigest()
-    return f"{call.name}|{arguments}|{digest}"
+    return f"{tool_call_signature(call)}|{digest}"
 
 
 def _collapse_repeated_tool_groups(messages: list[Message]) -> list[Message]:
@@ -225,4 +255,9 @@ def strip_loop_output(
     return kept, dropped
 
 
-__all__ = ["is_looping_text", "repair_tool_messages", "strip_loop_output"]
+__all__ = [
+    "is_looping_text",
+    "repair_tool_messages",
+    "strip_loop_output",
+    "tool_call_signature",
+]

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
@@ -43,7 +42,11 @@ from tm.core.events import (
     TurnEndEvent,
     TurnStartEvent,
 )
-from tm.core.messages import is_looping_text, strip_loop_output
+from tm.core.messages import (
+    is_looping_text,
+    strip_loop_output,
+    tool_call_signature,
+)
 from tm.core.tool_markup import (
     has_raw_tool_markup,
     parse_raw_tool_calls,
@@ -229,16 +232,26 @@ def _absorb_raw_tool_calls(message: AssistantMessage, tools: list[ToolSpec]) -> 
     return len(calls)
 
 
-def _streaming_loop_reason(text: str) -> str | None:
+def _streaming_loop_reason(message: AssistantMessage) -> str | None:
     """Detect a repetition loop before the model finishes the turn.
 
-    Leaked tool-call markup is not cancelled early: the complete call is
-    recovered after the turn, and cancelling at the first closing tag would
-    drop the calls the model is still writing.
+    Both reply text and reasoning are checked: reasoning models can loop in
+    thinking without ever emitting text. Leaked tool-call markup is not
+    cancelled early: the complete call is recovered after the turn, and
+    cancelling at the first closing tag would drop the calls the model is still
+    writing.
     """
-    if len(text) < 400 or has_raw_tool_markup(text):
-        return None
-    return "loop" if is_looping_text(text) else None
+    text = message.text()
+    if (
+        len(text) >= 400
+        and not has_raw_tool_markup(text)
+        and is_looping_text(text)
+    ):
+        return "loop"
+    thinking = message.thinking()
+    if len(thinking) >= 400 and is_looping_text(thinking):
+        return "loop"
+    return None
 
 
 def _is_empty_reply(message: AssistantMessage) -> bool:
@@ -332,15 +345,17 @@ async def agent_loop(
                         await hooks.emit(MessageStartEvent(message=event.partial))
                     elif isinstance(event, _UPDATE_EVENTS) and event.partial is not None:
                         await hooks.emit(MessageUpdateEvent(message=event.partial))
-                        partial_text = event.partial.text()
-                        if len(partial_text) >= next_loop_check:
-                            reason = _streaming_loop_reason(partial_text)
+                        partial_size = len(event.partial.text()) + len(
+                            event.partial.thinking()
+                        )
+                        if partial_size >= next_loop_check:
+                            reason = _streaming_loop_reason(event.partial)
                             if reason is not None:
                                 stream_stopped = reason
                                 stream.cancel()
                                 stream.end(event.partial)
                                 break
-                            next_loop_check = len(partial_text) + 2000
+                            next_loop_check = partial_size + 2000
                 assistant = await stream.result()
             finally:
                 if watcher is not None:
@@ -448,9 +463,7 @@ async def agent_loop(
                 await hooks.emit(MessageStartEvent(message=result))
                 await hooks.emit(MessageEndEvent(message=result))
                 if max_repeated_tool_calls > 0:
-                    signature = call.name + "|" + json.dumps(
-                        call.arguments, sort_keys=True, ensure_ascii=False
-                    )
+                    signature = tool_call_signature(call)
                     digest = hashlib.sha1(
                         result.text().encode("utf-8", errors="replace")
                     ).hexdigest()
