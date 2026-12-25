@@ -831,6 +831,66 @@ async def test_near_identical_tool_calls_with_changing_counters_stop_the_run() -
     assert agent.last_stop_reason == "loop"
 
 
+async def test_near_identical_tool_calls_with_volatile_output_stop_the_run() -> None:
+    class CommandParams(BaseModel):
+        command: str
+
+    class VolatileOutputTool(Tool[CommandParams]):
+        name = "shell"
+        description = "Return output whose speed and timing vary."
+        parameters_model = CommandParams
+
+        async def execute(
+            self, call_id: str, args: CommandParams, ctx: ToolContext
+        ) -> ToolResult:
+            index = int(call_id[1:])
+            return text_result(
+                "UI hierarchy dumped to: /sdcard/ui.xml\n"
+                f"/sdcard/ui.xml: 1 file pulled, 0 skipped. {index}.6 MB/s "
+                f"(7470 bytes in 0.00{index}s)\n[exit code 0]"
+            )
+
+    calls = {"n": 0}
+
+    def stream_fn(model, context, options) -> EventStream:
+        calls["n"] += 1
+        suffix = chr(ord("A") + calls["n"])
+        return make_stream(
+            AssistantMessage(
+                tool_calls=[
+                    ToolCall(
+                        id=f"t{calls['n']}",
+                        name="shell",
+                        arguments={
+                            "command": (
+                                "cd D:\\ai\\projects\\tm_im_pro; adb.exe -s "
+                                "emulator-5554 shell \"input swipe 600 357 600 "
+                                "357 1200\"; Start-Sleep -Seconds 2; adb.exe -s "
+                                "emulator-5554 pull /sdcard/ui.xml "
+                                f"_ui{suffix}c.xml"
+                            )
+                        },
+                    )
+                ],
+                stop_reason="tool_use",
+            )
+        )
+
+    agent = Agent(
+        MODEL,
+        stream_fn=stream_fn,
+        tools=[VolatileOutputTool()],
+        max_turns=20,
+        max_repeated_tool_calls=3,
+        max_loop_nudges=0,
+    )
+
+    await agent.prompt("go")
+
+    assert calls["n"] == 3
+    assert agent.last_stop_reason == "loop"
+
+
 async def test_streaming_thinking_repetition_stops_the_run() -> None:
     thinking = "Let me run.\n" * 200
 

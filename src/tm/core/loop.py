@@ -9,7 +9,6 @@ would otherwise stop.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
@@ -44,8 +43,10 @@ from tm.core.events import (
 )
 from tm.core.messages import (
     is_looping_text,
+    similar_signatures,
     strip_loop_output,
     tool_call_signature,
+    tool_result_signature,
 )
 from tm.core.tool_markup import (
     has_raw_tool_markup,
@@ -292,7 +293,8 @@ async def agent_loop(
     length_continues = 0
     length_stalls = 0
     force_tool_choice = False
-    last_tool_key: str | None = None
+    last_tool_signature: str | None = None
+    last_result_signature: str | None = None
     tool_repeat_count = 0
     loop_nudges = 0
     end_reason = "stop"
@@ -464,16 +466,22 @@ async def agent_loop(
                 await hooks.emit(MessageEndEvent(message=result))
                 if max_repeated_tool_calls > 0:
                     signature = tool_call_signature(call)
-                    digest = hashlib.sha1(
-                        result.text().encode("utf-8", errors="replace")
-                    ).hexdigest()
-                    key = signature + "|" + digest
+                    result_signature = tool_result_signature(result)
                     # Count only consecutive repeats: a call seen again after
                     # other work is often a legitimate re-check, not a loop.
-                    if key == last_tool_key:
+                    repeated = (
+                        last_tool_signature is not None
+                        and last_result_signature is not None
+                        and similar_signatures(last_tool_signature, signature)
+                        and similar_signatures(
+                            last_result_signature, result_signature
+                        )
+                    )
+                    if repeated:
                         tool_repeat_count += 1
                     else:
-                        last_tool_key = key
+                        last_tool_signature = signature
+                        last_result_signature = result_signature
                         tool_repeat_count = 1
                         loop_nudges = 0
                     if tool_repeat_count >= max_repeated_tool_calls:

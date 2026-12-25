@@ -11,6 +11,7 @@ from tm.ai.types import (
 from tm.core.messages import (
     is_looping_text,
     repair_tool_messages,
+    similar_signatures,
     strip_loop_output,
     tool_call_signature,
 )
@@ -259,6 +260,92 @@ def test_repair_collapses_near_identical_tool_groups() -> None:
                 tool_call_id=f"t{index}",
                 tool_name="shell",
                 content=[TextContent(text="hits 0")],
+            )
+        )
+    repaired = repair_tool_messages(messages)
+    kept_calls = [
+        call
+        for message in repaired
+        if isinstance(message, AssistantMessage)
+        for call in message.tool_calls
+    ]
+    assert [call.id for call in kept_calls] == ["t1"]
+
+
+def test_similar_signatures_compares_long_text_beyond_prefix() -> None:
+    prefix = "x" * 4000
+    assert similar_signatures(prefix + "A" * 1000, prefix + "B" * 1000) is False
+
+
+def test_similar_signatures_handles_long_repetitive_text() -> None:
+    assert similar_signatures("a" * 3999 + "b", "a" * 3999 + "c") is True
+
+
+def test_similar_signatures_detects_change_in_long_middle() -> None:
+    first = "x" * 2000 + "A" * 200 + "x" * 2000
+    second = "x" * 2000 + "B" * 200 + "x" * 2000
+    assert similar_signatures(first, second) is True
+
+
+def test_repair_keeps_groups_with_different_long_outputs() -> None:
+    messages: list[Message] = [UserMessage(content="go")]
+    prefix = "x" * 4000
+    for index, tail in enumerate(("A" * 1000, "B" * 1000, "C" * 1000), start=1):
+        messages.append(
+            AssistantMessage(
+                tool_calls=[
+                    ToolCall(id=f"t{index}", name="shell", arguments={"command": "cat log"})
+                ]
+            )
+        )
+        messages.append(
+            ToolResultMessage(
+                tool_call_id=f"t{index}",
+                tool_name="shell",
+                content=[TextContent(text=prefix + tail)],
+            )
+        )
+    repaired = repair_tool_messages(messages)
+    kept_calls = [
+        call
+        for message in repaired
+        if isinstance(message, AssistantMessage)
+        for call in message.tool_calls
+    ]
+    assert [call.id for call in kept_calls] == ["t1", "t2", "t3"]
+
+
+def test_repair_collapses_similar_groups_with_volatile_names_and_output() -> None:
+    messages: list[Message] = [UserMessage(content="go")]
+    for index, suffix in enumerate("ABC", start=1):
+        messages.append(
+            AssistantMessage(
+                tool_calls=[
+                    ToolCall(
+                        id=f"t{index}",
+                        name="shell",
+                        arguments={
+                            "command": (
+                                "adb.exe -s emulator-5554 pull /sdcard/ui.xml "
+                                f"_ui{suffix}c.xml"
+                            )
+                        },
+                    )
+                ]
+            )
+        )
+        messages.append(
+            ToolResultMessage(
+                tool_call_id=f"t{index}",
+                tool_name="shell",
+                content=[
+                    TextContent(
+                        text=(
+                            "/sdcard/ui.xml: 1 file pulled, 0 skipped. "
+                            f"{index}.6 MB/s (7470 bytes in 0.00{index}s)"
+                        )
+                    )
+                ],
             )
         )
     repaired = repair_tool_messages(messages)

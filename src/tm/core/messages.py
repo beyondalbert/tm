@@ -8,7 +8,7 @@ history is repaired before it is sent.
 
 from __future__ import annotations
 
-import hashlib
+import difflib
 import json
 import re
 from collections import Counter
@@ -37,9 +37,27 @@ _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 _LONG_HEX_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
 _DIGITS_RE = re.compile(r"\d+")
 
+#: Long signatures that differ only slightly (for example a changing temporary
+#: filename or a transfer-speed counter) are treated as the same repeat.
+_SIMILARITY_THRESHOLD = 0.92
+_SIMILARITY_MIN_CHARS = 24
+#: Short signatures use SequenceMatcher. Longer ones use n-gram overlap so a
+#: repetitive output cannot trigger quadratic diffing on the request path.
+_SIMILARITY_SEQUENCE_MAX_CHARS = 256
+_SIMILARITY_NGRAM = 4
+#: Bound the text compared for very long signatures. Keep both ends so a
+#: changed tail is not ignored the way a plain prefix cut would ignore it.
+_SIMILARITY_MAX_CHARS = 8000
+
 
 def _normalized_line(line: str) -> str:
     return re.sub(r"[\s!.,;:…]+", " ", line.strip().lower()).strip()
+
+
+def _normalize_text(text: str) -> str:
+    text = _UUID_RE.sub("#", text)
+    text = _LONG_HEX_RE.sub("#", text)
+    return _DIGITS_RE.sub("#", text)
 
 
 def _normalize_argument_value(value: object) -> object:
@@ -51,9 +69,7 @@ def _normalize_argument_value(value: object) -> object:
     schema fields and non-string arguments untouched.
     """
     if isinstance(value, str):
-        text = _UUID_RE.sub("#", value)
-        text = _LONG_HEX_RE.sub("#", text)
-        return _DIGITS_RE.sub("#", text)
+        return _normalize_text(value)
     if isinstance(value, list):
         return [_normalize_argument_value(item) for item in value]
     if isinstance(value, dict):
@@ -65,6 +81,55 @@ def tool_call_signature(call: ToolCall) -> str:
     """Stable signature for a call, insensitive to volatile numeric suffixes."""
     normalized = _normalize_argument_value(call.arguments)
     return call.name + "|" + json.dumps(normalized, sort_keys=True, ensure_ascii=False)
+
+
+def tool_result_signature(result: ToolResultMessage) -> str:
+    """Signature for a tool result, insensitive to volatile numbers."""
+    return _normalize_text(result.text())
+
+
+def _sample_signature(text: str) -> str:
+    if len(text) <= _SIMILARITY_MAX_CHARS:
+        return text
+    half = _SIMILARITY_MAX_CHARS // 2
+    return text[:half] + text[-half:]
+
+
+def _ngram_overlap(first: str, second: str) -> float:
+    n = _SIMILARITY_NGRAM
+    first_total = len(first) - n + 1
+    second_total = len(second) - n + 1
+    if first_total <= 0 or second_total <= 0:
+        return 0.0
+    first_counts = Counter(first[i : i + n] for i in range(first_total))
+    second_counts = Counter(second[i : i + n] for i in range(second_total))
+    shared = sum((first_counts & second_counts).values())
+    return 2 * shared / (first_total + second_total)
+
+
+def similar_signatures(first: str, second: str) -> bool:
+    """Whether two signatures describe nearly the same call or output.
+
+    Volatile suffixes are not always numeric (``_uiLc.xml`` -> ``_uiKc.xml``),
+    so long signatures that differ only slightly also count as the same.
+    """
+    if first == second:
+        return True
+    if not first or not second:
+        return False
+    longest = max(len(first), len(second))
+    shortest = min(len(first), len(second))
+    if shortest < _SIMILARITY_MIN_CHARS or shortest / longest < 0.8:
+        return False
+    if longest <= _SIMILARITY_SEQUENCE_MAX_CHARS:
+        matcher = difflib.SequenceMatcher(None, first, second, autojunk=False)
+        if matcher.quick_ratio() < _SIMILARITY_THRESHOLD:
+            return False
+        return matcher.ratio() >= _SIMILARITY_THRESHOLD
+    return (
+        _ngram_overlap(_sample_signature(first), _sample_signature(second))
+        >= _SIMILARITY_THRESHOLD
+    )
 
 
 def is_looping_text(text: str) -> bool:
@@ -136,13 +201,63 @@ def repair_tool_messages(messages: list[Message]) -> list[Message]:
     return _collapse_repeated_tool_groups(repaired)
 
 
-def _tool_group_key(call: ToolCall, result: ToolResultMessage) -> str:
-    digest = hashlib.sha1(result.text().encode("utf-8", errors="replace")).hexdigest()
-    return f"{tool_call_signature(call)}|{digest}"
+#: How many recent tool groups fuzzy similarity is checked against. A loop
+#: repeats consecutively, so a small window catches it without quadratic scans.
+_FUZZY_WINDOW = 4
+
+
+def _cluster_tool_groups(
+    messages: list[Message],
+) -> tuple[dict[str, int], Counter[int]]:
+    """Map each answered tool call to a similarity cluster and count clusters."""
+    results = {
+        message.tool_call_id: message
+        for message in messages
+        if isinstance(message, ToolResultMessage)
+    }
+    recent: list[tuple[str, str, str, int]] = []
+    exact: dict[tuple[str, str], int] = {}
+    clusters: dict[str, int] = {}
+    counts: Counter[int] = Counter()
+    next_cluster = 0
+
+    for message in messages:
+        if not isinstance(message, AssistantMessage):
+            continue
+        for call in message.tool_calls:
+            result = results.get(call.id)
+            if result is None:
+                continue
+            args_sig = tool_call_signature(call)
+            result_sig = tool_result_signature(result)
+            key = (args_sig, result_sig)
+            cluster = exact.get(key)
+            if cluster is None:
+                tool_name = args_sig.split("|", 1)[0]
+                for rep_tool, rep_args, rep_result, rep_cluster in reversed(
+                    recent[-_FUZZY_WINDOW:]
+                ):
+                    if rep_tool != tool_name:
+                        continue
+                    if similar_signatures(
+                        rep_args, args_sig
+                    ) and similar_signatures(rep_result, result_sig):
+                        cluster = rep_cluster
+                        break
+                if cluster is None:
+                    cluster = next_cluster
+                    next_cluster += 1
+                exact[key] = cluster
+            clusters[call.id] = cluster
+            counts[cluster] += 1
+            recent.append(
+                (args_sig.split("|", 1)[0], args_sig, result_sig, cluster)
+            )
+    return clusters, counts
 
 
 def _collapse_repeated_tool_groups(messages: list[Message]) -> list[Message]:
-    """Collapse identical tool call/result groups that repeat at least 3 times.
+    """Collapse near-identical tool call/result groups that repeat at least 3 times.
 
     Two identical calls may be legitimate (a poll, a re-read); three or more
     with the same result cannot make progress. Keep the first group only.
@@ -152,14 +267,8 @@ def _collapse_repeated_tool_groups(messages: list[Message]) -> list[Message]:
         for message in messages
         if isinstance(message, ToolResultMessage)
     }
-    counts = Counter(
-        _tool_group_key(call, results[call.id])
-        for message in messages
-        if isinstance(message, AssistantMessage)
-        for call in message.tool_calls
-        if call.id in results
-    )
-    seen: set[str] = set()
+    clusters, counts = _cluster_tool_groups(messages)
+    seen: set[int] = set()
     dropped: set[int] = set()
     collapsed: list[Message] = []
     for message in messages:
@@ -172,11 +281,11 @@ def _collapse_repeated_tool_groups(messages: list[Message]) -> list[Message]:
             for call in message.tool_calls:
                 result = results.get(call.id)
                 if result is not None:
-                    key = _tool_group_key(call, result)
-                    if key in seen and counts[key] >= 3:
+                    cluster = clusters[call.id]
+                    if cluster in seen and counts[cluster] >= 3:
                         dropped.add(id(result))
                         continue
-                    seen.add(key)
+                    seen.add(cluster)
                 kept.append(call)
             if len(kept) != len(message.tool_calls):
                 message = message.model_copy(update={"tool_calls": kept})
@@ -193,9 +302,10 @@ def strip_loop_output(
 
     Assistant text that reads as a degenerate repetition is cleared in place, so
     the messages already queued for persistence are corrected as well; an
-    assistant message left with neither text nor tool calls is dropped. Identical
-    tool call/result groups collapse to their first occurrence, because repeating
-    a call with the same arguments and the same result cannot make progress.
+    assistant message left with neither text nor tool calls is dropped.
+    Near-identical tool call/result groups collapse to their first occurrence,
+    because repeating a call with the same arguments and the same result cannot
+    make progress.
 
     Returns ``(kept, dropped)``. ``dropped`` holds the message objects that must
     also be discarded from the pending persistence queue.
@@ -213,7 +323,11 @@ def strip_loop_output(
         for message in messages
         if isinstance(message, ToolResultMessage)
     }
-    seen: set[str] = set()
+    clusters: dict[str, int] = {}
+    if collapse_tool_groups:
+        active = [message for message in messages if id(message) not in dropped_ids]
+        clusters, _ = _cluster_tool_groups(active)
+    seen: set[int] = set()
     for message in messages:
         if (
             not collapse_tool_groups
@@ -227,11 +341,11 @@ def strip_loop_output(
             if result is None:
                 kept_calls.append(call)
                 continue
-            key = _tool_group_key(call, result)
-            if key in seen:
+            cluster = clusters[call.id]
+            if cluster in seen:
                 dropped_ids.add(id(result))
                 continue
-            seen.add(key)
+            seen.add(cluster)
             kept_calls.append(call)
         if len(kept_calls) != len(message.tool_calls):
             message.tool_calls = kept_calls
@@ -258,6 +372,8 @@ def strip_loop_output(
 __all__ = [
     "is_looping_text",
     "repair_tool_messages",
+    "similar_signatures",
     "strip_loop_output",
     "tool_call_signature",
+    "tool_result_signature",
 ]
