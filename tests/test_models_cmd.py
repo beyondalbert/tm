@@ -3,20 +3,53 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from tm.ai.catalog import ProviderPreset
 from tm.ai.types import Model
 from tm.cli.models_cmd import (
     _extract_model_ids,
+    app,
     build_provider,
     clear_default_if_matches,
+    edit_model_entry,
+    edit_provider_entry,
     fetch_model_ids,
     merge_provider,
     remove_provider,
     set_default,
     sync_provider,
+    update_default_model,
 )
 from tm.config import read_toml
+
+runner = CliRunner()
+
+
+def _write_local_models(path: Path) -> None:
+    path.write_text(
+        """[providers.local_llm]
+name = "local_llm"
+api = "openai-completions"
+base_url = "http://llg.stkg.ltd/v1"
+default_model = "Qwen3.8-Flash-Next"
+models_mode = "replace"
+
+[[providers.local_llm.models]]
+id = "Qwen3.8-Flash-Next"
+context_window = 1048576
+max_tokens = 131072
+reasoning = true
+
+[[providers.local_llm.models]]
+id = "DeepSeek-V4.1-Flash-1214"
+context_window = 128000
+max_tokens = 8192
+reasoning = false
+input_cost = 0.5
+""",
+        encoding="utf-8",
+    )
 
 
 def test_build_provider_shape() -> None:
@@ -314,3 +347,252 @@ def test_clear_default_noop_when_not_matching(tmp_path: Path) -> None:
     path.write_text('provider = "other"\nmodel = "m"\n', encoding="utf-8")
     assert clear_default_if_matches(path, "local") is False
     assert read_toml(path)["provider"] == "other"
+
+
+def test_edit_model_entry_preserves_default_and_other_fields(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    _write_local_models(path)
+    updated = edit_model_entry(
+        path, "local_llm", "DeepSeek-V4.1-Flash-1214", reasoning=True
+    )
+    assert updated["reasoning"] is True
+    assert updated["context_window"] == 128000
+    assert updated["max_tokens"] == 8192
+    assert updated["input_cost"] == 0.5
+    provider = read_toml(path)["providers"]["local_llm"]
+    assert provider["default_model"] == "Qwen3.8-Flash-Next"
+    assert provider["models"][0]["reasoning"] is True
+
+
+def test_edit_model_entry_omitted_reasoning_keeps_existing(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    _write_local_models(path)
+    edit_model_entry(path, "local_llm", "Qwen3.8-Flash-Next", context_window=2048)
+    model = read_toml(path)["providers"]["local_llm"]["models"][0]
+    assert model["reasoning"] is True
+    assert model["context_window"] == 2048
+
+
+def test_edit_model_entry_explicit_false(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    _write_local_models(path)
+    edit_model_entry(path, "local_llm", "Qwen3.8-Flash-Next", reasoning=False)
+    model = read_toml(path)["providers"]["local_llm"]["models"][0]
+    assert model["reasoning"] is False
+
+
+def test_edit_model_entry_missing_model_raises(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    _write_local_models(path)
+    with pytest.raises(ValueError, match="not found"):
+        edit_model_entry(path, "local_llm", "missing", reasoning=True)
+
+
+def test_edit_model_entry_rename_default_updates_provider_default(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "models.toml"
+    _write_local_models(path)
+    updated = edit_model_entry(
+        path, "local_llm", "Qwen3.8-Flash-Next", rename="Qwen3.8"
+    )
+    assert updated["id"] == "Qwen3.8"
+    provider = read_toml(path)["providers"]["local_llm"]
+    assert provider["default_model"] == "Qwen3.8"
+
+
+def test_edit_model_entry_make_default(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    _write_local_models(path)
+    edit_model_entry(
+        path, "local_llm", "DeepSeek-V4.1-Flash-1214", make_default=True
+    )
+    provider = read_toml(path)["providers"]["local_llm"]
+    assert provider["default_model"] == "DeepSeek-V4.1-Flash-1214"
+
+
+def test_edit_model_entry_duplicate_rename_raises(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    _write_local_models(path)
+    with pytest.raises(ValueError, match="already exists"):
+        edit_model_entry(
+            path,
+            "local_llm",
+            "DeepSeek-V4.1-Flash-1214",
+            rename="Qwen3.8-Flash-Next",
+        )
+
+
+def test_edit_provider_entry_updates_and_validates(tmp_path: Path) -> None:
+    path = tmp_path / "models.toml"
+    _write_local_models(path)
+    updated = edit_provider_entry(
+        path,
+        "local_llm",
+        base_url="http://new/v1",
+        api_key_env="LOCAL_KEY",
+        default_model="DeepSeek-V4.1-Flash-1214",
+    )
+    assert updated["base_url"] == "http://new/v1"
+    assert updated["api_key_env"] == "LOCAL_KEY"
+    assert updated["default_model"] == "DeepSeek-V4.1-Flash-1214"
+
+    edit_provider_entry(path, "local_llm", api_key_env="")
+    assert "api_key_env" not in read_toml(path)["providers"]["local_llm"]
+
+    with pytest.raises(ValueError, match="not found"):
+        edit_provider_entry(path, "local_llm", default_model="missing")
+    with pytest.raises(ValueError, match="base URL"):
+        edit_provider_entry(path, "local_llm", base_url="ftp://bad")
+
+
+def test_update_default_model_only_matches(tmp_path: Path) -> None:
+    settings = tmp_path / "settings.toml"
+    settings.write_text(
+        'provider = "local_llm"\nmodel = "old"\nthinking = "low"\n',
+        encoding="utf-8",
+    )
+    assert update_default_model(settings, "local_llm", "old", "new") is True
+    data = read_toml(settings)
+    assert data["model"] == "new"
+    assert data["thinking"] == "low"
+    assert update_default_model(settings, "local_llm", "old", "newer") is False
+
+
+def test_edit_model_cli_reasoning_flag_preserves_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models_file = tmp_path / "models.toml"
+    settings_file = tmp_path / "settings.toml"
+    _write_local_models(models_file)
+    settings_file.write_text(
+        'provider = "local_llm"\nmodel = "Qwen3.8-Flash-Next"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("tm.cli.models_cmd.models_path", lambda: models_file)
+    monkeypatch.setattr("tm.cli.models_cmd.settings_path", lambda: settings_file)
+
+    result = runner.invoke(
+        app,
+        [
+            "edit-model",
+            "local_llm",
+            "DeepSeek-V4.1-Flash-1214",
+            "--reasoning",
+            "--yes",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    provider = read_toml(models_file)["providers"]["local_llm"]
+    assert provider["default_model"] == "Qwen3.8-Flash-Next"
+    assert provider["models"][1]["reasoning"] is True
+    assert provider["models"][1]["context_window"] == 128000
+    assert read_toml(settings_file)["model"] == "Qwen3.8-Flash-Next"
+
+
+def test_edit_model_cli_omitted_reasoning_preserves_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models_file = tmp_path / "models.toml"
+    settings_file = tmp_path / "settings.toml"
+    _write_local_models(models_file)
+    monkeypatch.setattr("tm.cli.models_cmd.models_path", lambda: models_file)
+    monkeypatch.setattr("tm.cli.models_cmd.settings_path", lambda: settings_file)
+
+    result = runner.invoke(
+        app,
+        [
+            "edit-model",
+            "local_llm",
+            "Qwen3.8-Flash-Next",
+            "--context-window",
+            "2048",
+            "--yes",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    model = read_toml(models_file)["providers"]["local_llm"]["models"][0]
+    assert model["reasoning"] is True
+    assert model["context_window"] == 2048
+
+
+def test_edit_model_cli_default_updates_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models_file = tmp_path / "models.toml"
+    settings_file = tmp_path / "settings.toml"
+    _write_local_models(models_file)
+    settings_file.write_text(
+        'provider = "local_llm"\nmodel = "Qwen3.8-Flash-Next"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("tm.cli.models_cmd.models_path", lambda: models_file)
+    monkeypatch.setattr("tm.cli.models_cmd.settings_path", lambda: settings_file)
+
+    result = runner.invoke(
+        app,
+        [
+            "edit-model",
+            "local_llm",
+            "DeepSeek-V4.1-Flash-1214",
+            "--reasoning",
+            "--default",
+            "--yes",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    provider = read_toml(models_file)["providers"]["local_llm"]
+    assert provider["default_model"] == "DeepSeek-V4.1-Flash-1214"
+    assert read_toml(settings_file)["model"] == "DeepSeek-V4.1-Flash-1214"
+
+
+def test_edit_model_cli_missing_model_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models_file = tmp_path / "models.toml"
+    _write_local_models(models_file)
+    monkeypatch.setattr("tm.cli.models_cmd.models_path", lambda: models_file)
+
+    result = runner.invoke(
+        app, ["edit-model", "local_llm", "missing", "--reasoning", "--yes"]
+    )
+    assert result.exit_code == 1
+
+
+def test_edit_provider_cli_updates_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models_file = tmp_path / "models.toml"
+    _write_local_models(models_file)
+    monkeypatch.setattr("tm.cli.models_cmd.models_path", lambda: models_file)
+
+    result = runner.invoke(
+        app,
+        [
+            "edit",
+            "local_llm",
+            "--base-url",
+            "http://new/v1",
+            "--default-model",
+            "DeepSeek-V4.1-Flash-1214",
+            "--yes",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    provider = read_toml(models_file)["providers"]["local_llm"]
+    assert provider["base_url"] == "http://new/v1"
+    assert provider["default_model"] == "DeepSeek-V4.1-Flash-1214"
+
+
+def test_list_local_shows_model_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models_file = tmp_path / "models.toml"
+    _write_local_models(models_file)
+    monkeypatch.setattr("tm.cli.models_cmd.models_path", lambda: models_file)
+
+    result = runner.invoke(app, ["list"])
+    assert result.exit_code == 0, result.output
+    assert "DeepSeek-V4.1-Flash-1214 | reasoning=false" in result.output
+    assert "Qwen3.8-Flash-Next | reasoning=true" in result.output
+    assert "[default]" in result.output

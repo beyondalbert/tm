@@ -50,6 +50,12 @@ def settings_path(directory: Path | None = None) -> Path:
     return (directory or config_dir()) / "settings.toml"
 
 
+def _write_toml(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        tomli_w.dump(data, handle)
+
+
 def build_provider(
     provider_id: str,
     *,
@@ -405,6 +411,141 @@ def _default_model_entry(existing: dict | None) -> dict:
     return dict(models[0])
 
 
+def _find_model_entry(existing: dict | None, model_id: str) -> dict | None:
+    if not existing:
+        return None
+    for item in existing.get("models", []):
+        if isinstance(item, dict) and str(item.get("id", "")) == model_id:
+            return item
+    return None
+
+
+def edit_provider_entry(
+    path: Path,
+    provider_id: str,
+    *,
+    base_url: str | None = None,
+    api_key_env: str | None = None,
+    default_model: str | None = None,
+) -> dict:
+    """Update provider-level fields without touching model metadata."""
+    data = read_toml(path) if path.exists() else {}
+    providers = data.get("providers")
+    if not isinstance(providers, dict):
+        raise ValueError(f"provider '{provider_id}' is not in {path}")
+    spec = providers.get(provider_id)
+    if not isinstance(spec, dict):
+        raise ValueError(f"provider '{provider_id}' is not in {path}")
+
+    updated = dict(spec)
+    if base_url is not None:
+        base_url = base_url.strip()
+        if not base_url.startswith(("http://", "https://")):
+            raise ValueError("base URL must start with http:// or https://")
+        updated["base_url"] = base_url
+    if api_key_env is not None:
+        value = api_key_env.strip()
+        if value:
+            updated["api_key_env"] = value
+        else:
+            updated.pop("api_key_env", None)
+    if default_model is not None:
+        if _find_model_entry(updated, default_model) is None:
+            raise ValueError(
+                f"model '{default_model}' not found in provider '{provider_id}'"
+            )
+        updated["default_model"] = default_model
+
+    providers[provider_id] = updated
+    data["providers"] = providers
+    _write_toml(path, data)
+    return updated
+
+
+def edit_model_entry(
+    path: Path,
+    provider_id: str,
+    model_id: str,
+    *,
+    context_window: int | None = None,
+    max_tokens: int | None = None,
+    reasoning: bool | None = None,
+    rename: str | None = None,
+    make_default: bool = False,
+) -> dict:
+    """Update one model entry, preserving fields that were not requested."""
+    data = read_toml(path) if path.exists() else {}
+    providers = data.get("providers")
+    if not isinstance(providers, dict):
+        raise ValueError(f"provider '{provider_id}' is not in {path}")
+    spec = providers.get(provider_id)
+    if not isinstance(spec, dict):
+        raise ValueError(f"provider '{provider_id}' is not in {path}")
+
+    models = [dict(item) for item in spec.get("models", []) if isinstance(item, dict)]
+    index = next(
+        (
+            i
+            for i, item in enumerate(models)
+            if str(item.get("id", "")) == model_id
+        ),
+        None,
+    )
+    if index is None:
+        raise ValueError(f"model '{model_id}' not found in provider '{provider_id}'")
+    if context_window is not None and context_window <= 0:
+        raise ValueError("context window must be positive")
+    if max_tokens is not None and max_tokens <= 0:
+        raise ValueError("max tokens must be positive")
+
+    new_id = model_id
+    if rename is not None:
+        new_id = rename.strip()
+        if not new_id:
+            raise ValueError("new model id must not be empty")
+        if new_id != model_id and any(
+            str(item.get("id", "")) == new_id for item in models
+        ):
+            raise ValueError(
+                f"model '{new_id}' already exists in provider '{provider_id}'"
+            )
+
+    updated = dict(models[index])
+    if context_window is not None:
+        updated["context_window"] = context_window
+    if max_tokens is not None:
+        updated["max_tokens"] = max_tokens
+    if reasoning is not None:
+        updated["reasoning"] = reasoning
+    if new_id != model_id:
+        updated["id"] = new_id
+    models[index] = updated
+
+    merged = dict(spec)
+    merged["models"] = models
+    old_default = str(spec.get("default_model") or "")
+    if make_default or (new_id != model_id and old_default == model_id):
+        merged["default_model"] = new_id
+    providers[provider_id] = merged
+    data["providers"] = providers
+    _write_toml(path, data)
+    return updated
+
+
+def update_default_model(
+    path: Path, provider_id: str, old_model_id: str, new_model_id: str
+) -> bool:
+    """Update settings.toml when it points at a renamed model."""
+    if not path.exists():
+        return False
+    data = read_toml(path)
+    if data.get("provider") != provider_id or data.get("model") != old_model_id:
+        return False
+    data["model"] = new_model_id
+    _write_toml(path, data)
+    return True
+
+
 def _configure(
     provider: str,
     *,
@@ -412,59 +553,44 @@ def _configure(
     model: str | None,
     context_window: int | None,
     max_tokens: int | None,
-    reasoning: bool,
+    reasoning: bool | None,
     api_key_env: str | None,
     api_key: str | None,
     make_default: bool,
     assume_yes: bool,
-    require_existing: bool,
 ) -> None:
     models_file = models_path()
     existing = _existing_provider(models_file, provider)
-    if require_existing and existing is None:
-        console.print(
-            f"[red]provider '{provider}' is not in {models_file}[/red]; "
-            "use `tm models add-local`."
-        )
-        raise typer.Exit(code=1)
-
-    current = _default_model_entry(existing)
     default_base = str((existing or {}).get("base_url") or _DEFAULT_BASE_URL)
-    default_model = str(
-        (existing or {}).get("default_model") or current.get("id") or ""
-    )
-    default_context = int(current.get("context_window", _DEFAULT_CONTEXT))
-    default_max = int(current.get("max_tokens", _DEFAULT_MAX_TOKENS))
-    default_reasoning = bool(current.get("reasoning", reasoning))
+    default_model = str((existing or {}).get("default_model") or "")
+    if not default_model:
+        default_model = str(_default_model_entry(existing).get("id") or "")
     default_key_env = str((existing or {}).get("api_key_env") or "")
 
     if assume_yes:
-        base_url = base_url or default_base
+        base_url = base_url if base_url is not None else default_base
         model = model or default_model
         if not model:
             console.print("[red]--model is required with --yes[/red]")
             raise typer.Exit(code=1)
-        context_window = context_window or default_context
-        max_tokens = max_tokens or default_max
         if api_key_env is None:
             api_key_env = default_key_env or None
     else:
-        if not require_existing:
-            # add-local lets you pick/rename the provider; edit-local is fixed
-            # to its positional argument so it edits in place rather than
-            # silently creating a new provider.
-            provider = typer.prompt("Provider id", default=provider)
-        base_url = base_url or typer.prompt("Base URL", default=default_base)
-        model = model or typer.prompt("Model id (see the server's /v1/models)", default=default_model)
-        if context_window is None:
-            context_window = typer.prompt(
-                "Context window (tokens)", default=default_context, type=int
-            )
-        if max_tokens is None:
-            max_tokens = typer.prompt(
-                "Max output tokens", default=default_max, type=int
-            )
-        reasoning = typer.confirm("Is it a reasoning model?", default=default_reasoning)
+        # add-local lets you pick/rename the provider; edit-local is fixed
+        # to its positional argument so it edits in place rather than
+        # silently creating a new provider.
+        provider = typer.prompt("Provider id", default=provider)
+        existing = _existing_provider(models_file, provider)
+        default_base = str((existing or {}).get("base_url") or _DEFAULT_BASE_URL)
+        default_model = str((existing or {}).get("default_model") or "")
+        if not default_model:
+            default_model = str(_default_model_entry(existing).get("id") or "")
+        default_key_env = str((existing or {}).get("api_key_env") or "")
+        if base_url is None:
+            base_url = typer.prompt("Base URL", default=default_base)
+        model = model or typer.prompt(
+            "Model id (see the server's /v1/models)", default=default_model
+        )
         if api_key is None:
             answer = typer.prompt(
                 "Paste the API key (blank if the endpoint ignores keys)",
@@ -488,13 +614,49 @@ def _configure(
     if not base_url.startswith(("http://", "https://")):
         console.print("[red]base URL must start with http:// or https://[/red]")
         raise typer.Exit(code=1)
+
+    # Resolve defaults from the target model, not from the provider's default.
+    existing = _existing_provider(models_file, provider)
+    target = _find_model_entry(existing, model)
+    default_context = (
+        int(target.get("context_window", _DEFAULT_CONTEXT))
+        if target is not None
+        else _DEFAULT_CONTEXT
+    )
+    default_max = (
+        int(target.get("max_tokens", _DEFAULT_MAX_TOKENS))
+        if target is not None
+        else _DEFAULT_MAX_TOKENS
+    )
+    default_reasoning = (
+        bool(target.get("reasoning", False)) if target is not None else False
+    )
+
+    if assume_yes:
+        if context_window is None:
+            context_window = default_context
+        if max_tokens is None:
+            max_tokens = default_max
+        if reasoning is None:
+            reasoning = default_reasoning
+    else:
+        if context_window is None:
+            context_window = typer.prompt(
+                "Context window (tokens)", default=default_context, type=int
+            )
+        if max_tokens is None:
+            max_tokens = typer.prompt(
+                "Max output tokens", default=default_max, type=int
+            )
+        if reasoning is None:
+            reasoning = typer.confirm(
+                "Is it a reasoning model?", default=default_reasoning
+            )
+
+    assert context_window is not None and max_tokens is not None and reasoning is not None
     if context_window <= 0 or max_tokens <= 0:
         console.print("[red]context window and max tokens must be positive[/red]")
         raise typer.Exit(code=1)
-
-    # Re-resolve after any interactive changes so add/edit report and write to
-    # the final provider id correctly.
-    existing = _existing_provider(models_file, provider)
 
     if api_key:
         _store_key(provider, api_key)
@@ -534,7 +696,9 @@ def add_local(
     max_tokens: Optional[int] = typer.Option(
         None, "--max-tokens", help="Maximum output tokens."
     ),
-    reasoning: bool = typer.Option(False, "--reasoning/--no-reasoning", help="Reasoning model."),
+    reasoning: Optional[bool] = typer.Option(
+        None, "--reasoning/--no-reasoning", help="Reasoning model."
+    ),
     api_key_env: Optional[str] = typer.Option(
         None, "--api-key-env", help="Env var holding the key (omit for local servers)."
     ),
@@ -565,7 +729,6 @@ def add_local(
         api_key=api_key,
         make_default=make_default,
         assume_yes=assume_yes,
-        require_existing=False,
     )
 
 
@@ -573,32 +736,180 @@ def add_local(
 def edit_local(
     provider: str = typer.Argument("local", help="Provider id to edit."),
     base_url: Optional[str] = typer.Option(None, "--base-url", help="New base URL."),
-    model: Optional[str] = typer.Option(None, "--model", help="New model id."),
-    context_window: Optional[int] = typer.Option(None, "--context-window"),
-    max_tokens: Optional[int] = typer.Option(None, "--max-tokens"),
-    reasoning: bool = typer.Option(False, "--reasoning/--no-reasoning"),
-    api_key_env: Optional[str] = typer.Option(None, "--api-key-env"),
+    api_key_env: Optional[str] = typer.Option(
+        None, "--api-key-env", help="Env var holding the key (empty to remove)."
+    ),
     api_key: Optional[str] = typer.Option(
         None, "--api-key", help="Store this API key for the provider (overrides env)."
     ),
-    make_default: bool = typer.Option(True, "--default/--no-default"),
+    default_model: Optional[str] = typer.Option(
+        None, "--default-model", help="Set the provider's default model."
+    ),
+    make_default: bool = typer.Option(
+        False,
+        "--default/--no-default",
+        help="Also set it as the default provider/model in settings.toml.",
+    ),
     assume_yes: bool = typer.Option(
         False, "--yes", "-y", help="Do not prompt; keep values not given."
     ),
 ) -> None:
-    """Edit an existing provider, pre-filling its current values."""
-    _configure(
-        provider,
-        base_url=base_url,
-        model=model,
-        context_window=context_window,
-        max_tokens=max_tokens,
-        reasoning=reasoning,
-        api_key_env=api_key_env,
-        api_key=api_key,
-        make_default=make_default,
-        assume_yes=assume_yes,
-        require_existing=True,
+    """Edit provider-level fields; use `tm models edit-model` for model metadata."""
+    path = models_path()
+    existing = _existing_provider(path, provider)
+    if existing is None:
+        console.print(f"[red]provider '{provider}' is not in {path}[/red]")
+        raise typer.Exit(code=1)
+
+    if not assume_yes:
+        if base_url is None:
+            base_url = typer.prompt(
+                "Base URL", default=str(existing.get("base_url") or _DEFAULT_BASE_URL)
+            )
+        if api_key_env is None:
+            api_key_env = typer.prompt(
+                "API key env var (leave blank if none)",
+                default=str(existing.get("api_key_env") or ""),
+                show_default=False,
+            ).strip()
+        if default_model is None:
+            answer = typer.prompt(
+                "Default model",
+                default=str(existing.get("default_model") or ""),
+            ).strip()
+            default_model = answer or None
+        if api_key is None:
+            answer = typer.prompt(
+                "Paste the API key (blank to keep current)",
+                default="",
+                show_default=False,
+            ).strip()
+            api_key = answer or None
+        make_default = typer.confirm(
+            "Set as the default provider/model?", default=make_default
+        )
+
+    if api_key:
+        _store_key(provider, api_key)
+    try:
+        updated = edit_provider_entry(
+            path,
+            provider,
+            base_url=base_url,
+            api_key_env=api_key_env,
+            default_model=default_model,
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if make_default:
+        target = str(updated.get("default_model") or "")
+        if not target:
+            console.print("[red]provider has no default model[/red]")
+            raise typer.Exit(code=1)
+        settings_file = set_default(settings_path(), provider, target)
+        console.print(
+            f"set default in [bold]{settings_file}[/bold]: {provider}/{target}"
+        )
+    console.print(f"updated [bold]{path}[/bold] (provider '{provider}')")
+
+
+@app.command("edit-model")
+def edit_model(
+    provider: str = typer.Argument(..., help="Provider id."),
+    model: str = typer.Argument(..., help="Model id to edit."),
+    context_window: Optional[int] = typer.Option(
+        None, "--context-window", help="Model context window in tokens."
+    ),
+    max_tokens: Optional[int] = typer.Option(
+        None, "--max-tokens", help="Maximum output tokens."
+    ),
+    reasoning: Optional[bool] = typer.Option(
+        None, "--reasoning/--no-reasoning", help="Reasoning model."
+    ),
+    rename: Optional[str] = typer.Option(
+        None, "--rename", help="Rename the model id."
+    ),
+    make_default: bool = typer.Option(
+        False,
+        "--default/--no-default",
+        help="Set this model as the default provider/model.",
+    ),
+    assume_yes: bool = typer.Option(
+        False, "--yes", "-y", help="Do not prompt; keep values not given."
+    ),
+) -> None:
+    """Edit one model entry without changing the provider default unless --default is given."""
+    path = models_path()
+    existing = _existing_provider(path, provider)
+    if existing is None:
+        console.print(f"[red]provider '{provider}' is not in {path}[/red]")
+        raise typer.Exit(code=1)
+    current = _find_model_entry(existing, model)
+    if current is None:
+        console.print(
+            f"[red]model '{model}' is not in provider '{provider}'[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    if not assume_yes:
+        base_context = int(current.get("context_window", _DEFAULT_CONTEXT))
+        base_max = int(current.get("max_tokens", _DEFAULT_MAX_TOKENS))
+        base_reasoning = bool(current.get("reasoning", False))
+        if context_window is None:
+            context_window = typer.prompt(
+                "Context window (tokens)", default=base_context, type=int
+            )
+        if max_tokens is None:
+            max_tokens = typer.prompt(
+                "Max output tokens", default=base_max, type=int
+            )
+        if reasoning is None:
+            reasoning = typer.confirm(
+                "Is it a reasoning model?", default=base_reasoning
+            )
+        if rename is None:
+            answer = typer.prompt(
+                "New model id (blank to keep)", default="", show_default=False
+            ).strip()
+            rename = answer or None
+        make_default = typer.confirm(
+            "Set as the default provider/model?", default=make_default
+        )
+
+    try:
+        updated = edit_model_entry(
+            path,
+            provider,
+            model,
+            context_window=context_window,
+            max_tokens=max_tokens,
+            reasoning=reasoning,
+            rename=rename,
+            make_default=make_default,
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    new_id = str(updated.get("id", model))
+    if make_default:
+        settings_file = set_default(settings_path(), provider, new_id)
+        console.print(
+            f"set default in [bold]{settings_file}[/bold]: {provider}/{new_id}"
+        )
+    elif new_id != model and str(existing.get("default_model") or "") == model:
+        settings_file = settings_path()
+        if update_default_model(settings_file, provider, model, new_id):
+            console.print(
+                f"updated default in [bold]{settings_file}[/bold]: {provider}/{new_id}"
+            )
+    console.print(
+        f"updated [bold]{path}[/bold]: {provider}/{new_id} "
+        f"(reasoning={str(bool(updated.get('reasoning', False))).lower()}, "
+        f"context={updated.get('context_window', '?')}, "
+        f"max_tokens={updated.get('max_tokens', '?')})"
     )
 
 
@@ -675,7 +986,7 @@ def delete_provider(
 
 @app.command("list")
 def list_local() -> None:
-    """List providers defined in models.toml."""
+    """List providers and their models from models.toml."""
     path = models_path()
     if not path.exists():
         console.print("no models.toml yet (create one with `tm models add`)")
@@ -689,8 +1000,26 @@ def list_local() -> None:
         if not isinstance(spec, dict):
             continue
         base_url = spec.get("base_url", "")
-        default = spec.get("default_model", "")
-        console.print(f"{provider_id} | {base_url} | default={default}")
+        default = str(spec.get("default_model", ""))
+        console.print(
+            f"{provider_id} | {base_url} | default={default}", markup=False
+        )
+        models = spec.get("models", [])
+        if not isinstance(models, list):
+            continue
+        for item in models:
+            if not isinstance(item, dict):
+                continue
+            model_id = str(item.get("id", ""))
+            reasoning = "true" if bool(item.get("reasoning", False)) else "false"
+            context = item.get("context_window", "?")
+            max_tokens = item.get("max_tokens", "?")
+            marker = " [default]" if model_id == default else ""
+            console.print(
+                f"  {model_id} | reasoning={reasoning} | "
+                f"context={context} | max_tokens={max_tokens}{marker}",
+                markup=False,
+            )
     console.print(f"[dim]{path}[/dim]")
 
 
@@ -702,6 +1031,9 @@ __all__ = [
     "clear_default_if_matches",
     "delete_provider",
     "edit_local",
+    "edit_model",
+    "edit_model_entry",
+    "edit_provider_entry",
     "fetch_model_ids",
     "list_local",
     "merge_provider",
@@ -711,4 +1043,5 @@ __all__ = [
     "settings_path",
     "sync_models",
     "sync_provider",
+    "update_default_model",
 ]
