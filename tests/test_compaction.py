@@ -20,6 +20,7 @@ from tm.core.compaction import (
     estimate_context_tokens,
     extract_file_operations,
     format_file_operations,
+    format_recent_tool_activity,
     format_transcript,
     token_cut_index,
 )
@@ -523,6 +524,49 @@ def test_extract_and_format_file_operations() -> None:
     text = format_file_operations(read_files, modified_files)
     assert "<read-files>" in text and "a.py" in text
     assert "<modified-files>" in text and "b.py" in text
+
+
+def test_format_recent_tool_activity_lists_calls_and_results() -> None:
+    messages: list[Message] = [
+        AssistantMessage(
+            tool_calls=[
+                ToolCall(id="1", name="shell", arguments={"command": "pytest"})
+            ],
+            stop_reason="tool_use",
+        ),
+        ToolResultMessage(
+            tool_call_id="1",
+            tool_name="shell",
+            content=[TextContent(text="3 passed")],
+        ),
+    ]
+    text = format_recent_tool_activity(messages)
+    assert "shell" in text
+    assert "pytest" in text
+    assert "3 passed" in text
+
+
+async def test_summarize_includes_recent_tool_activity() -> None:
+    from tm.core.compaction import summarize_messages
+
+    messages: list[Message] = [
+        AssistantMessage(
+            tool_calls=[
+                ToolCall(id="1", name="shell", arguments={"command": "pytest"})
+            ],
+            stop_reason="tool_use",
+        ),
+        ToolResultMessage(
+            tool_call_id="1",
+            tool_name="shell",
+            content=[TextContent(text="3 passed")],
+        ),
+    ]
+    summary = await summarize_messages(summary_stream("summary"), MODEL, messages)
+    assert "summary" in summary
+    assert "Recent tool activity" in summary
+    assert "pytest" in summary
+    assert "3 passed" in summary
 
 
 async def test_compact_reuses_the_previous_summary(monkeypatch) -> None:

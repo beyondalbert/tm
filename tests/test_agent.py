@@ -921,7 +921,7 @@ async def test_streaming_thinking_repetition_stops_the_run() -> None:
     assert agent.last_stop_reason == "loop"
 
 
-async def test_repeated_tool_calls_far_apart_do_not_stop_the_run() -> None:
+async def test_alternating_tool_calls_stop_the_run() -> None:
     calls = {"n": 0}
 
     def stream_fn(model, context, options) -> EventStream:
@@ -950,12 +950,235 @@ async def test_repeated_tool_calls_far_apart_do_not_stop_the_run() -> None:
         tools=[EchoTool()],
         max_turns=20,
         max_repeated_tool_calls=3,
+        max_loop_nudges=0,
     )
 
     await agent.prompt("go")
 
-    assert calls["n"] == 9
+    assert calls["n"] == 6
+    assert agent.last_stop_reason == "loop"
+
+
+async def test_occasional_repeated_tool_calls_do_not_stop_the_run() -> None:
+    calls = {"n": 0}
+
+    def stream_fn(model, context, options) -> EventStream:
+        calls["n"] += 1
+        if calls["n"] > 5:
+            return make_stream(
+                AssistantMessage(
+                    content=[TextContent(text="done")], stop_reason="stop"
+                )
+            )
+        text = "same" if calls["n"] % 2 else "other"
+        return make_stream(
+            AssistantMessage(
+                tool_calls=[
+                    ToolCall(
+                        id=f"t{calls['n']}", name="echo", arguments={"text": text}
+                    )
+                ],
+                stop_reason="tool_use",
+            )
+        )
+
+    agent = Agent(
+        MODEL,
+        stream_fn=stream_fn,
+        tools=[EchoTool()],
+        max_turns=20,
+        max_repeated_tool_calls=3,
+    )
+
+    await agent.prompt("go")
+
+    assert calls["n"] == 6
     assert agent.last_stop_reason == "stop"
+
+
+async def test_repeat_after_nudge_with_changed_result_stops_the_run() -> None:
+    class CommandParams(BaseModel):
+        command: str
+
+    class ChangingOutputTool(Tool[CommandParams]):
+        name = "shell"
+        description = "Return a slightly different output after the third call."
+        parameters_model = CommandParams
+
+        async def execute(
+            self, call_id: str, args: CommandParams, ctx: ToolContext
+        ) -> ToolResult:
+            index = int(call_id[1:])
+            if index <= 3:
+                return text_result("exit=0")
+            return text_result("mvn exit=0")
+
+    calls = {"n": 0}
+
+    def stream_fn(model, context, options) -> EventStream:
+        calls["n"] += 1
+        return make_stream(
+            AssistantMessage(
+                tool_calls=[
+                    ToolCall(
+                        id=f"t{calls['n']}",
+                        name="shell",
+                        arguments={"command": "mvn package"},
+                    )
+                ],
+                stop_reason="tool_use",
+            )
+        )
+
+    agent = Agent(
+        MODEL,
+        stream_fn=stream_fn,
+        tools=[ChangingOutputTool()],
+        max_turns=20,
+        max_repeated_tool_calls=3,
+        max_loop_nudges=2,
+    )
+
+    await agent.prompt("go")
+
+    assert calls["n"] == 4
+    assert agent.last_stop_reason == "loop"
+
+
+async def test_empty_truncated_tool_call_stalls_instead_of_continuing() -> None:
+    calls = {"n": 0}
+
+    def stream_fn(model, context, options) -> EventStream:
+        calls["n"] += 1
+        return make_stream(
+            AssistantMessage(
+                tool_calls=[
+                    ToolCall(id=f"t{calls['n']}", name="echo", arguments={})
+                ],
+                stop_reason="length",
+                usage=Usage(output=8192),
+            )
+        )
+
+    agent = Agent(
+        MODEL,
+        stream_fn=stream_fn,
+        tools=[EchoTool()],
+        max_tokens=8192,
+        max_length_continues=3,
+        max_length_stalls=2,
+    )
+
+    await agent.prompt("go")
+
+    assert calls["n"] == 2
+    assert agent.last_stop_reason == "length"
+
+
+def test_tool_loop_tracker_detects_post_compaction_replay() -> None:
+    from tm.core.loop import _ToolLoopTracker
+
+    tracker = _ToolLoopTracker(max_repeated=3, max_nudges=0)
+    calls = [
+        ToolCall(id=f"t{index}", name="shell", arguments={"command": command})
+        for index, command in enumerate(
+            ("cmd alpha", "cmd beta", "cmd gamma", "cmd delta"), start=1
+        )
+    ]
+    results = [
+        ToolResultMessage(
+            tool_call_id=call.id,
+            tool_name="shell",
+            content=[TextContent(text=f"out {index}")],
+        )
+        for index, call in enumerate(calls, start=1)
+    ]
+    for call, result in zip(calls, results):
+        assert tracker.record(call, result) is None
+
+    tracker.on_compaction()
+
+    assert tracker.record(calls[0], results[0]) is None
+    assert tracker.record(calls[1], results[1]) is None
+    assert tracker.record(calls[2], results[2]) == ("stop", "shell", "replay")
+
+
+async def test_compaction_replay_stops_the_run() -> None:
+    from tm.ai.providers.base import StreamOptions
+    from tm.core.loop import LoopHooks, agent_loop
+
+    sequence = [
+        {"text": "alpha"},
+        {"text": "beta"},
+        {"text": "gamma"},
+        {"text": "delta"},
+    ]
+    calls = {"n": 0}
+
+    def stream_fn(model, context, options) -> EventStream:
+        calls["n"] += 1
+        arguments = sequence[(calls["n"] - 1) % len(sequence)]
+        return make_stream(
+            AssistantMessage(
+                tool_calls=[
+                    ToolCall(
+                        id=f"t{calls['n']}",
+                        name="echo",
+                        arguments=arguments,
+                    )
+                ],
+                stop_reason="tool_use",
+            )
+        )
+
+    executed = {"n": 0}
+    compacted = {"done": False}
+
+    async def execute_tools(tool_calls):
+        executed["n"] += len(tool_calls)
+        return [
+            ToolResultMessage(
+                tool_call_id=call.id,
+                tool_name=call.name,
+                content=[TextContent(text=str(call.arguments.get("text", "")))],
+            )
+            for call in tool_calls
+        ]
+
+    async def prepare(history):
+        if not compacted["done"] and executed["n"] >= 4:
+            compacted["done"] = True
+            compacted_history = [UserMessage(content="summary"), *history[-2:]]
+            return compacted_history, compacted_history
+        return history, history
+
+    async def noop(*args, **kwargs):
+        return None
+
+    hooks = LoopHooks(
+        emit=noop,
+        execute_tools=execute_tools,
+        take_steering=lambda: [],
+        take_follow_up=lambda: [],
+        pause=noop,
+        notice=noop,
+        prepare=prepare,
+    )
+    result = await agent_loop(
+        messages=[UserMessage(content="go")],
+        system_prompt=None,
+        tools=[],
+        model=MODEL,
+        stream_fn=stream_fn,
+        options=StreamOptions(),
+        hooks=hooks,
+        max_turns=20,
+        max_repeated_tool_calls=3,
+        max_loop_nudges=0,
+    )
+
+    assert result.stop_reason == "loop"
+    assert calls["n"] == 7
 
 
 async def test_truncated_tool_call_is_not_executed() -> None:

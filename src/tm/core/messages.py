@@ -30,6 +30,10 @@ _LOOP_PHRASES = (
 _PLAN_PREFIXES = ("let me", "let's", "i'll", "让我", "我来", "我准备")
 _PLANNING_LINES = 8
 _NORMALIZED_LINE_REPEATS = 3
+#: A single line can repeat the same sentence many times without newlines.
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?。！？\n]+")
+_SENTENCE_MIN_CHARS = 12
+_SENTENCE_REPEATS = 3
 
 #: Tokens that vary between otherwise identical calls: sequential counters,
 #: timestamps, temporary-file suffixes, UUIDs, and long hexadecimal ids.
@@ -152,6 +156,17 @@ def is_looping_text(text: str) -> bool:
         normalized = Counter(_normalized_line(line) for line in lines)
         if normalized.most_common(1)[0][1] >= _NORMALIZED_LINE_REPEATS:
             return True
+    sentences = [
+        sentence.strip()
+        for sentence in _SENTENCE_SPLIT_RE.split(text)
+        if len(sentence.strip()) >= _SENTENCE_MIN_CHARS
+    ]
+    if sentences:
+        normalized_sentences = Counter(
+            _normalize_text(_normalized_line(sentence)) for sentence in sentences
+        )
+        if normalized_sentences.most_common(1)[0][1] >= _SENTENCE_REPEATS:
+            return True
     planning = sum(
         1
         for line in text.splitlines()
@@ -160,6 +175,10 @@ def is_looping_text(text: str) -> bool:
     if planning >= _PLANNING_LINES:
         return True
     return sum(lowered.count(marker) for marker in _LOOP_PHRASES) >= 6
+
+
+def _message_is_looping(message: AssistantMessage) -> bool:
+    return is_looping_text(message.text()) or is_looping_text(message.thinking())
 
 
 def repair_tool_messages(messages: list[Message]) -> list[Message]:
@@ -184,7 +203,7 @@ def repair_tool_messages(messages: list[Message]) -> list[Message]:
                 repaired.append(message)
             continue
         if isinstance(message, AssistantMessage):
-            if is_looping_text(message.text()):
+            if _message_is_looping(message):
                 # Keep the tool calls (and their results) but remove the
                 # self-reinforcing loop text from the model's context.
                 message = message.model_copy(update={"content": []})
@@ -313,7 +332,7 @@ def strip_loop_output(
     dropped_ids: set[int] = set()
 
     for message in messages:
-        if isinstance(message, AssistantMessage) and is_looping_text(message.text()):
+        if isinstance(message, AssistantMessage) and _message_is_looping(message):
             message.content = []
             if not message.tool_calls:
                 dropped_ids.add(id(message))

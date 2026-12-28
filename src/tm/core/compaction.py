@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from tm.ai.estimate import (
@@ -53,13 +54,14 @@ DEFAULT_INSTRUCTIONS = """Create a structured context checkpoint that another mo
 ## Critical Context
 - [Data, paths, or references needed to continue, or "(none)"]
 
-Keep each section concise. Preserve exact file paths, function names, commands, and error messages."""
+Keep each section concise. Preserve exact file paths, function names, commands, and error messages. Record the key results of recent tool calls so the next model does not repeat them."""
 
 UPDATE_INSTRUCTIONS = """The messages above are NEW conversation messages to incorporate into the existing summary in <previous-summary>. Update that summary with the new information. Rules:
 - PRESERVE existing information, decisions, and progress from the previous summary.
 - ADD new progress, decisions, and context; move finished "In Progress" items to "Done".
 - UPDATE "Next Steps" based on what was accomplished.
 - PRESERVE exact file paths, function names, commands, and error messages.
+- Record the key results of recent tool calls so the next model does not repeat them.
 Use the same structured format as the previous summary."""
 
 
@@ -199,6 +201,60 @@ def format_file_operations(read_files: list[str], modified_files: list[str]) -> 
     return "\n\n" + "\n\n".join(sections) if sections else ""
 
 
+_RECENT_TOOL_LIMIT = 12
+_RECENT_TOOL_ARGS_CHARS = 240
+_RECENT_TOOL_RESULT_CHARS = 300
+
+
+def format_recent_tool_activity(
+    messages: list[Message], limit: int = _RECENT_TOOL_LIMIT
+) -> str:
+    """Render recent tool calls and result snippets for the compaction summary.
+
+    The LLM summary can lose the concrete commands and outputs that were already
+    checked. Keeping a short deterministic tail prevents the next model from
+    re-running the same investigation after compaction.
+    """
+    results = {
+        message.tool_call_id: message
+        for message in messages
+        if isinstance(message, ToolResultMessage)
+    }
+    entries: list[str] = []
+    for message in messages:
+        if not isinstance(message, AssistantMessage):
+            continue
+        for call in message.tool_calls:
+            arguments = call.arguments if isinstance(call.arguments, dict) else {}
+            try:
+                args_text = json.dumps(
+                    arguments, ensure_ascii=False, sort_keys=True
+                )
+            except (TypeError, ValueError):
+                args_text = str(arguments)
+            if len(args_text) > _RECENT_TOOL_ARGS_CHARS:
+                args_text = args_text[:_RECENT_TOOL_ARGS_CHARS] + "..."
+            line = f"- {call.name}({args_text})"
+            result = results.get(call.id)
+            if result is not None:
+                raw_result = result.text()
+                if len(raw_result) > _RECENT_TOOL_RESULT_CHARS * 2:
+                    raw_result = raw_result[: _RECENT_TOOL_RESULT_CHARS * 2]
+                result_text = " ".join(raw_result.split())
+                if len(result_text) > _RECENT_TOOL_RESULT_CHARS:
+                    result_text = result_text[:_RECENT_TOOL_RESULT_CHARS] + "..."
+                if result_text:
+                    line += f" -> {result_text}"
+            entries.append(line)
+    if not entries or limit <= 0:
+        return ""
+    recent = entries[-limit:]
+    return (
+        "\n\n## Recent tool activity (already executed; do not repeat blindly)\n"
+        + "\n".join(recent)
+    )
+
+
 async def summarize_messages(
     stream_fn: StreamFn,
     model,
@@ -239,7 +295,11 @@ async def summarize_messages(
     if not summary:
         return ""
     read_files, modified_files = extract_file_operations(messages)
-    return summary + format_file_operations(read_files, modified_files)
+    return (
+        summary
+        + format_file_operations(read_files, modified_files)
+        + format_recent_tool_activity(messages)
+    )
 
 
 __all__ = [
@@ -251,6 +311,7 @@ __all__ = [
     "estimate_tokens",
     "extract_file_operations",
     "format_file_operations",
+    "format_recent_tool_activity",
     "format_transcript",
     "is_context_overflow",
     "is_recoverable_length",

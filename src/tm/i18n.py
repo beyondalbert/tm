@@ -49,6 +49,14 @@ _STRINGS: dict[str, tuple[str, str]] = {
         "the model repeated the same {name} call {n} times; asking it to try another approach",
         "模型连续 {n} 次重复调用同一工具 {name}；已提示它换一种做法",
     ),
+    "notice.tool_cycle": (
+        "the model kept repeating a sequence of tool calls; stopping to avoid a loop",
+        "模型反复执行同一组工具调用序列；为避免死循环已停止",
+    ),
+    "notice.tool_cycle_nudge": (
+        "the model repeated a sequence of tool calls; asking it to try another approach",
+        "模型反复执行同一组工具调用序列；已提示它换一种做法",
+    ),
     "notice.tool_markup": (
         "the model emitted raw tool-call markup; the server's tool-call parser is misconfigured",
         "模型输出了未解析的原始工具调用标记；服务端 tool-call parser 配置不正确",

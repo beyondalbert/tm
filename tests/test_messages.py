@@ -4,6 +4,7 @@ from tm.ai.types import (
     AssistantMessage,
     Message,
     TextContent,
+    ThinkingContent,
     ToolCall,
     ToolResultMessage,
     UserMessage,
@@ -178,6 +179,26 @@ def test_normal_long_prose_is_not_a_loop() -> None:
         for name in ("auth", "store", "router", "tui", "cli", "tools")
     )
     assert is_looping_text(text) is False
+
+
+def test_single_line_repeated_sentences_are_a_loop() -> None:
+    text = "Let me check the file. " * 10
+    assert is_looping_text(text) is True
+
+
+def test_looping_thinking_is_stripped_but_tool_calls_kept() -> None:
+    assistant = AssistantMessage(
+        content=[ThinkingContent(thinking="Let me check the file. " * 40)],
+        tool_calls=[ToolCall(id="t1", name="read", arguments={"path": "a"})],
+    )
+    result = ToolResultMessage(
+        tool_call_id="t1", tool_name="read", content=[TextContent(text="data")]
+    )
+    repaired = repair_tool_messages([assistant, result])
+    kept = repaired[0]
+    assert isinstance(kept, AssistantMessage)
+    assert kept.thinking() == ""
+    assert [call.id for call in kept.tool_calls] == ["t1"]
 
 
 def test_repair_collapses_groups_that_repeat_three_times() -> None:

@@ -9,7 +9,7 @@ would otherwise stop.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Awaitable, Callable
 
 from tm.ai.event_stream import EventStream
@@ -194,6 +194,182 @@ def _continuation_message(assistant: AssistantMessage) -> UserMessage:
     return UserMessage(content="\n\n".join(sections))
 
 
+#: Loop detection window and cycle parameters.
+_LOOP_WINDOW = 64
+_CYCLE_MIN_PERIOD = 2
+_CYCLE_MAX_PERIOD = 8
+_CYCLE_MIN_REPEATS = 3
+#: Calls replayed after a compaction are matched against the pre-compaction tail.
+_REPLAY_WINDOW = 32
+_REPLAY_MIN_MATCHES = 3
+
+_REPEATED_CYCLE_PROMPT = (
+    "You are repeating the same sequence of tool calls ({tool} ...). "
+    "Repeating it cannot make progress.\n\n"
+    "Do not repeat those calls again. Use the results you already have, "
+    "try a different approach, or explain what is blocking you and stop."
+)
+
+_REPLAY_PROMPT = (
+    "The conversation was compacted, and you are re-running the same tool calls "
+    "you already ran before compaction ({tool} ...). Repeating them cannot make "
+    "progress.\n\n"
+    "Use the summary and the results you already have. Do not repeat those calls "
+    "again; take the next concrete step, try a different approach, or explain "
+    "what is blocking you and stop."
+)
+
+
+def _detect_tool_cycle(recent: list[tuple[str, str]]) -> str | None:
+    """Return the tool name when the recent calls form a repeated cycle."""
+    total = len(recent)
+    for period in range(_CYCLE_MIN_PERIOD, _CYCLE_MAX_PERIOD + 1):
+        if period * _CYCLE_MIN_REPEATS > total:
+            break
+        last = recent[total - period :]
+        matched = True
+        for repeat in range(1, _CYCLE_MIN_REPEATS):
+            previous = recent[
+                total - period * (repeat + 1) : total - period * repeat
+            ]
+            for (call_a, result_a), (call_b, result_b) in zip(last, previous):
+                if not similar_signatures(call_a, call_b):
+                    matched = False
+                    break
+                if result_a != result_b and not similar_signatures(
+                    result_a, result_b
+                ):
+                    matched = False
+                    break
+            if not matched:
+                break
+        if matched:
+            return last[-1][0].split("|", 1)[0]
+    return None
+
+
+def _advance_replay(
+    source: list[str],
+    offset: int | None,
+    matches: int,
+    signature: str,
+) -> tuple[int | None, int, bool]:
+    """Advance a post-compaction replay match against the pre-compaction calls."""
+    if offset is not None:
+        expected = offset + matches
+        if expected < len(source) and similar_signatures(
+            source[expected], signature
+        ):
+            return offset, matches + 1, True
+    for index, saved in enumerate(source):
+        if similar_signatures(saved, signature):
+            return index, 1, True
+    return None, 0, False
+
+
+@dataclass
+class _ToolLoopTracker:
+    max_repeated: int
+    max_nudges: int
+    recent: list[tuple[str, str]] = field(default_factory=list)
+    last_call: str | None = None
+    last_result: str | None = None
+    call_repeat_count: int = 0
+    stuck_repeat_count: int = 0
+    loop_nudges: int = 0
+    nudged_for_loop: bool = False
+    replay_source: list[str] = field(default_factory=list)
+    replay_offset: int | None = None
+    replay_matches: int = 0
+
+    def on_compaction(self) -> None:
+        self.replay_source = [
+            call_sig for call_sig, _ in self.recent[-_REPLAY_WINDOW:]
+        ]
+        self.replay_offset = None
+        self.replay_matches = 0
+
+    def record(
+        self, call: ToolCall, result: ToolResultMessage
+    ) -> tuple[str, str, str] | None:
+        if self.max_repeated <= 0:
+            return None
+        call_sig = tool_call_signature(call)
+        result_sig = tool_result_signature(result)
+        call_similar = self.last_call is not None and similar_signatures(
+            self.last_call, call_sig
+        )
+        result_similar = self.last_result is not None and similar_signatures(
+            self.last_result, result_sig
+        )
+        if call_similar:
+            self.call_repeat_count += 1
+        else:
+            self.call_repeat_count = 1
+        if call_similar and result_similar:
+            self.stuck_repeat_count += 1
+        else:
+            self.stuck_repeat_count = 1
+        self.last_call = call_sig
+        self.last_result = result_sig
+        self.recent.append((call_sig, result_sig))
+        if len(self.recent) > _LOOP_WINDOW:
+            del self.recent[:-_LOOP_WINDOW]
+
+        kind: str | None = None
+        tool = call.name
+        if (
+            self.stuck_repeat_count >= self.max_repeated
+            or (
+                self.nudged_for_loop
+                and self.call_repeat_count >= self.max_repeated
+            )
+            or self.call_repeat_count >= self.max_repeated * 2
+        ):
+            kind = "repeat"
+        else:
+            cycle_tool = _detect_tool_cycle(self.recent)
+            if cycle_tool is not None:
+                kind = "cycle"
+                tool = cycle_tool
+        if kind is None and self.replay_source:
+            self.replay_offset, self.replay_matches, matched = _advance_replay(
+                self.replay_source,
+                self.replay_offset,
+                self.replay_matches,
+                call_sig,
+            )
+            if not matched:
+                self.replay_source = []
+            elif self.replay_matches >= _REPLAY_MIN_MATCHES:
+                kind = "replay"
+        if kind is None:
+            self.nudged_for_loop = False
+            return None
+        if not self.nudged_for_loop and self.loop_nudges < self.max_nudges:
+            return ("nudge", tool, kind)
+        return ("stop", tool, kind)
+
+    def on_nudge(self) -> None:
+        self.loop_nudges += 1
+        self.nudged_for_loop = True
+        self.call_repeat_count = max(1, self.max_repeated - 1)
+        self.stuck_repeat_count = max(1, self.max_repeated - 1)
+
+
+def _tool_call_incomplete(call: ToolCall, tools: list[ToolSpec]) -> bool:
+    """Whether a truncated tool call has no usable arguments."""
+    if not call.arguments:
+        return True
+    spec = next((tool for tool in tools if tool.name == call.name), None)
+    if spec is None:
+        return False
+    required = spec.parameters.get("required")
+    if isinstance(required, list):
+        return any(key not in call.arguments for key in required)
+    return False
+
+
 #: Raw tool-call markup leaking into assistant text means the server's
 #: tool-call parser did not recognize the model's format. When the markup is
 #: complete the calls are recovered and executed instead of ending the run.
@@ -293,10 +469,7 @@ async def agent_loop(
     length_continues = 0
     length_stalls = 0
     force_tool_choice = False
-    last_tool_signature: str | None = None
-    last_result_signature: str | None = None
-    tool_repeat_count = 0
-    loop_nudges = 0
+    tracker = _ToolLoopTracker(max_repeated_tool_calls, max_loop_nudges)
     end_reason = "stop"
     while turn < max_turns:
         await hooks.pause()
@@ -309,7 +482,10 @@ async def agent_loop(
         turn_status = "ok"
         request_messages = history
         if hooks.prepare is not None:
+            before_history = history
             history, request_messages = await hooks.prepare(history)
+            if history is not before_history:
+                tracker.on_compaction()
         empty_reply = False
         stream_stopped: str | None = None
         attempt = 0
@@ -357,7 +533,7 @@ async def agent_loop(
                                 stream.cancel()
                                 stream.end(event.partial)
                                 break
-                            next_loop_check = partial_size + 2000
+                            next_loop_check = partial_size + 1000
                 assistant = await stream.result()
             finally:
                 if watcher is not None:
@@ -442,8 +618,7 @@ async def agent_loop(
             break
 
         raw_tool_markup = has_raw_tool_markup(assistant.text())
-        looped_tool: str | None = None
-        nudge_tool: str | None = None
+        loop_action: tuple[str, str, str] | None = None
         if assistant.tool_calls:
             if assistant.stop_reason == "length":
                 # The JSON arguments may be truncated; executing them would run
@@ -464,32 +639,22 @@ async def agent_loop(
                 history.append(result)
                 await hooks.emit(MessageStartEvent(message=result))
                 await hooks.emit(MessageEndEvent(message=result))
-                if max_repeated_tool_calls > 0:
-                    signature = tool_call_signature(call)
-                    result_signature = tool_result_signature(result)
-                    # Count only consecutive repeats: a call seen again after
-                    # other work is often a legitimate re-check, not a loop.
-                    repeated = (
-                        last_tool_signature is not None
-                        and last_result_signature is not None
-                        and similar_signatures(last_tool_signature, signature)
-                        and similar_signatures(
-                            last_result_signature, result_signature
-                        )
-                    )
-                    if repeated:
-                        tool_repeat_count += 1
-                    else:
-                        last_tool_signature = signature
-                        last_result_signature = result_signature
-                        tool_repeat_count = 1
-                        loop_nudges = 0
-                    if tool_repeat_count >= max_repeated_tool_calls:
-                        if loop_nudges < max_loop_nudges:
-                            nudge_tool = call.name
-                        else:
-                            looped_tool = call.name
-                        break
+                recorded = tracker.record(call, result)
+                if recorded is not None and loop_action is None:
+                    loop_action = recorded
+
+        nudge_tool: str | None = None
+        nudge_kind: str | None = None
+        looped_tool: str | None = None
+        loop_kind: str | None = None
+        if loop_action is not None:
+            decision, tool_name, kind = loop_action
+            if decision == "nudge":
+                nudge_tool = tool_name
+                nudge_kind = kind
+            else:
+                looped_tool = tool_name
+                loop_kind = kind
 
         telemetry.end(turn_span, context, status=turn_status)
         await hooks.emit(TurnEndEvent(turn=turn))
@@ -500,42 +665,53 @@ async def agent_loop(
             break
 
         if nudge_tool is not None:
-            loop_nudges += 1
-            tool_repeat_count = 0
-            await hooks.notice(
-                _t(
-                    "notice.tool_loop_nudge",
-                    name=nudge_tool,
-                    n=max_repeated_tool_calls,
-                ),
-                "warning",
-            )
-            nudge = UserMessage(
-                content=_REPEATED_CALL_PROMPT.format(
+            tracker.on_nudge()
+            if nudge_kind == "repeat":
+                await hooks.notice(
+                    _t(
+                        "notice.tool_loop_nudge",
+                        name=nudge_tool,
+                        n=max_repeated_tool_calls,
+                    ),
+                    "warning",
+                )
+                nudge_content = _REPEATED_CALL_PROMPT.format(
                     tool=nudge_tool, n=max_repeated_tool_calls
                 )
-            )
+            else:
+                await hooks.notice(_t("notice.tool_cycle_nudge"), "warning")
+                if nudge_kind == "replay":
+                    nudge_content = _REPLAY_PROMPT.format(tool=nudge_tool)
+                else:
+                    nudge_content = _REPEATED_CYCLE_PROMPT.format(tool=nudge_tool)
+            nudge = UserMessage(content=nudge_content)
             history.append(nudge)
             await hooks.emit(MessageStartEvent(message=nudge))
             await hooks.emit(MessageEndEvent(message=nudge))
             continue
 
         if looped_tool is not None:
-            await hooks.notice(
-                _t(
-                    "notice.tool_loop",
-                    name=looped_tool,
-                    n=max_repeated_tool_calls,
-                ),
-                "warning",
-            )
+            if loop_kind == "repeat":
+                await hooks.notice(
+                    _t(
+                        "notice.tool_loop",
+                        name=looped_tool,
+                        n=max_repeated_tool_calls,
+                    ),
+                    "warning",
+                )
+            else:
+                await hooks.notice(_t("notice.tool_cycle"), "warning")
             end_reason = "loop"
             break
 
         if assistant.stop_reason == "length":
             # The output budget was exhausted, not the work. Continue from the
             # truncated turn unless the prompt itself overflowed the window.
-            progress = bool(assistant.tool_calls) or bool(assistant.text().strip())
+            progress = bool(assistant.text().strip()) or any(
+                not _tool_call_incomplete(call, tools)
+                for call in assistant.tool_calls
+            )
             length_stalls = 0 if progress else length_stalls + 1
             stalled = max_length_stalls > 0 and length_stalls >= max_length_stalls
             overflow = (
