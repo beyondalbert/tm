@@ -186,6 +186,34 @@ def test_single_line_repeated_sentences_are_a_loop() -> None:
     assert is_looping_text(text) is True
 
 
+def test_reasoning_with_urls_and_separated_planning_lines_is_not_a_loop() -> None:
+    lines = [
+        "The online deployment now returns https://xj.showtimetech.com/ws/v1.",
+        "Let me verify the client build timestamp before drawing conclusions.",
+        "The domain xj.showtimetech.com appears in the app bundle and config.",
+        "Let me check the admin chunk that is loaded lazily by the router.",
+        "The endpoint https://xj.showtimetech.com/api/open/config is reachable.",
+        "Let me verify the websocket handshake through the reverse proxy.",
+        "The client still points at xj.showtimetech.com after the upgrade.",
+        "Let me check whether the old package is still served by the API.",
+        "The response from https://xj.showtimetech.com/admin is a 200.",
+        "Let me confirm the public model library chunk is present online.",
+        "The config value is ws://xj.showtimetech.com/ws/v1, not wss.",
+        "Let me check the stale localStorage key before changing the code.",
+        "The certificate for xj.showtimetech.com is valid until next year.",
+        "Let me test the OTA flow with a fresh device identifier.",
+    ]
+    text = "\n".join(lines)
+    assert is_looping_text(text) is False
+
+
+def test_repeated_url_fragments_are_not_sentences() -> None:
+    text = "\n".join(
+        f"https://xj.showtimetech.com/ws/v1?attempt={index}" for index in range(8)
+    )
+    assert is_looping_text(text) is False
+
+
 def test_looping_thinking_is_stripped_but_tool_calls_kept() -> None:
     assistant = AssistantMessage(
         content=[ThinkingContent(thinking="Let me check the file. " * 40)],

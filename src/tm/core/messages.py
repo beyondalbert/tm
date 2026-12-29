@@ -31,9 +31,12 @@ _PLAN_PREFIXES = ("let me", "let's", "i'll", "让我", "我来", "我准备")
 _PLANNING_LINES = 8
 _NORMALIZED_LINE_REPEATS = 3
 #: A single line can repeat the same sentence many times without newlines.
-_SENTENCE_SPLIT_RE = re.compile(r"[.!?。！？\n]+")
+#: A dot only ends a sentence when followed by whitespace or the end of the
+#: text, so URLs, domains, and version numbers are not split into fragments.
+_SENTENCE_SPLIT_RE = re.compile(r"(?:[!?。！？\n]+|\.(?=\s|$))")
 _SENTENCE_MIN_CHARS = 12
-_SENTENCE_REPEATS = 3
+_SENTENCE_REPEATS = 4
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 #: Tokens that vary between otherwise identical calls: sequential counters,
 #: timestamps, temporary-file suffixes, UUIDs, and long hexadecimal ids.
@@ -160,6 +163,7 @@ def is_looping_text(text: str) -> bool:
         sentence.strip()
         for sentence in _SENTENCE_SPLIT_RE.split(text)
         if len(sentence.strip()) >= _SENTENCE_MIN_CHARS
+        and (" " in sentence.strip() or _CJK_RE.search(sentence))
     ]
     if sentences:
         normalized_sentences = Counter(
@@ -167,13 +171,20 @@ def is_looping_text(text: str) -> bool:
         )
         if normalized_sentences.most_common(1)[0][1] >= _SENTENCE_REPEATS:
             return True
-    planning = sum(
-        1
-        for line in text.splitlines()
-        if line.strip().lower().lstrip("-*0123456789. ").startswith(_PLAN_PREFIXES)
-    )
-    if planning >= _PLANNING_LINES:
-        return True
+    # A long reasoning trace naturally contains many "Let me check ..." lines
+    # separated by other prose. Only a consecutive run of planning lines is a
+    # loop; counting them across the whole text cancels normal reasoning.
+    planning_run = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.lower().lstrip("-*0123456789. ").startswith(_PLAN_PREFIXES):
+            planning_run += 1
+            if planning_run >= _PLANNING_LINES:
+                return True
+        else:
+            planning_run = 0
     return sum(lowered.count(marker) for marker in _LOOP_PHRASES) >= 6
 
 
