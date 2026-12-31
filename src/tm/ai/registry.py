@@ -8,10 +8,7 @@ from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 from tm.ai.catalog import PRESETS, ProviderPreset
-from tm.ai.providers.anthropic import AnthropicProvider
 from tm.ai.providers.base import Provider
-from tm.ai.providers.google import GoogleProvider
-from tm.ai.providers.openai_compat import OpenAICompatProvider
 from tm.ai.types import Model
 
 
@@ -81,6 +78,8 @@ class Registry:
             if preset is None:
                 raise RegistryError(f"Unknown provider: {provider_id}")
             if preset.api == "openai-completions":
+                from tm.ai.providers.openai_compat import OpenAICompatProvider
+
                 self._providers[provider_id] = OpenAICompatProvider(
                     preset.id,
                     preset.name,
@@ -92,6 +91,8 @@ class Registry:
                     connect_timeout=self._connect_timeout,
                 )
             elif preset.api == "anthropic-messages":
+                from tm.ai.providers.anthropic import AnthropicProvider
+
                 self._providers[provider_id] = AnthropicProvider(
                     preset.id,
                     preset.name,
@@ -102,6 +103,8 @@ class Registry:
                     connect_timeout=self._connect_timeout,
                 )
             elif preset.api == "google-generative-ai":
+                from tm.ai.providers.google import GoogleProvider
+
                 self._providers[provider_id] = GoogleProvider(
                     preset.id,
                     preset.name,

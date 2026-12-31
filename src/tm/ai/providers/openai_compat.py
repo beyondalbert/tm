@@ -9,9 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from typing import Any
-
-from openai import AsyncOpenAI, Timeout
+from typing import TYPE_CHECKING, Any
 
 from tm.ai.estimate import clamp_max_tokens
 from tm.ai.event_stream import EventStream
@@ -40,6 +38,9 @@ from tm.ai.types import (
     UserMessage,
 )
 from tm.utils.abort import AbortSignal
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI, Timeout
 
 #: Map a TM thinking level to the OpenAI ``reasoning_effort`` field. "none"
 #: disables reasoning on current OpenAI models; other compatible servers may
@@ -150,11 +151,15 @@ class OpenAICompatProvider(Provider):
         timeout = self.timeout_or_none()
         if timeout is None:
             return None
+        from openai import Timeout
+
         connect = min(self.connect_timeout, timeout) or timeout
         return Timeout(connect=connect, read=timeout, write=timeout, pool=timeout)
 
     def _get_client(self) -> AsyncOpenAI:
         if self._client is None:
+            from openai import AsyncOpenAI
+
             # Retries belong to the agent loop, where they are reported as
             # notices; SDK-level retries would only hide the delay.
             self._client = AsyncOpenAI(
