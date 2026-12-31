@@ -12,6 +12,7 @@ from tm.core.events import (
     AgentEndEvent,
     AgentEvent,
     AgentNoticeEvent,
+    MessageDiscardEvent,
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
@@ -37,6 +38,10 @@ class ConsoleAgentUI:
                 self._text_printed = 0
                 self._thinking_printed = 0
                 self._text_started = False
+        elif isinstance(event, MessageDiscardEvent):
+            self._text_printed = 0
+            self._thinking_printed = 0
+            self._text_started = False
         elif isinstance(event, MessageUpdateEvent):
             self._render_assistant(event.message)
         elif isinstance(event, MessageEndEvent):

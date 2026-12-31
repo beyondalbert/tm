@@ -13,6 +13,11 @@ from typing import TYPE_CHECKING, Any
 
 from tm.ai.estimate import clamp_max_tokens
 from tm.ai.event_stream import EventStream
+from tm.ai.images import (
+    NON_VISION_TOOL_PLACEHOLDER,
+    NON_VISION_USER_PLACEHOLDER,
+    replace_images_with_placeholder,
+)
 from tm.ai.providers.base import Provider, StreamOptions
 from tm.ai.types import (
     AssistantMessage,
@@ -79,9 +84,13 @@ def _parse_arguments(raw: str) -> dict:
     return value if isinstance(value, dict) else {"value": value}
 
 
-def _content_to_openai(content: str | list) -> Any:
+def _content_to_openai(content: str | list, *, vision: bool = True) -> Any:
     if isinstance(content, str):
         return content
+    if not vision:
+        content = replace_images_with_placeholder(
+            list(content), NON_VISION_USER_PLACEHOLDER
+        )
     parts: list[dict] = []
     for block in content:
         if isinstance(block, TextContent):
@@ -96,9 +105,19 @@ def _content_to_openai(content: str | list) -> Any:
     return parts
 
 
-def message_to_openai(message: Message) -> dict:
+def _image_part(block: ImageContent) -> dict:
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"data:{block.mime_type};base64,{block.data}"},
+    }
+
+
+def message_to_openai(message: Message, *, vision: bool = True) -> dict:
     if isinstance(message, UserMessage):
-        return {"role": "user", "content": _content_to_openai(message.content)}
+        return {
+            "role": "user",
+            "content": _content_to_openai(message.content, vision=vision),
+        }
     if isinstance(message, AssistantMessage):
         text = message.text()
         payload: dict[str, Any] = {"role": "assistant", "content": text or None}
@@ -113,12 +132,39 @@ def message_to_openai(message: Message) -> dict:
             ]
         return payload
     if isinstance(message, ToolResultMessage):
+        text = message.text()
+        images = [block for block in message.content if isinstance(block, ImageContent)]
+        if images and not vision:
+            text = (text + "\n" if text else "") + NON_VISION_TOOL_PLACEHOLDER
         return {
             "role": "tool",
             "tool_call_id": message.tool_call_id,
-            "content": message.text(),
+            "content": text,
         }
     raise TypeError(f"Unsupported message: {message!r}")
+
+
+def messages_to_openai(messages: list[Message], *, vision: bool = True) -> list[dict]:
+    result: list[dict] = []
+    for message in messages:
+        result.append(message_to_openai(message, vision=vision))
+        if isinstance(message, ToolResultMessage) and vision:
+            images = [
+                block for block in message.content if isinstance(block, ImageContent)
+            ]
+            if images:
+                parts: list[dict] = [
+                    {
+                        "type": "text",
+                        "text": (
+                            f"Images from tool call {message.tool_call_id} "
+                            f"({message.tool_name}):"
+                        ),
+                    }
+                ]
+                parts.extend(_image_part(block) for block in images)
+                result.append({"role": "user", "content": parts})
+    return result
 
 
 class OpenAICompatProvider(Provider):
@@ -176,7 +222,7 @@ class OpenAICompatProvider(Provider):
         messages: list[dict] = []
         if context.system_prompt:
             messages.append({"role": "system", "content": context.system_prompt})
-        messages.extend(message_to_openai(m) for m in context.messages)
+        messages.extend(messages_to_openai(context.messages, vision=model.vision))
 
         params: dict[str, Any] = {
             "model": model.id,
@@ -361,4 +407,4 @@ class OpenAICompatProvider(Provider):
             self._client = None
 
 
-__all__ = ["OpenAICompatProvider", "message_to_openai"]
+__all__ = ["OpenAICompatProvider", "message_to_openai", "messages_to_openai"]

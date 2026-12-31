@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 from typing import List
 
 from pydantic import BaseModel
 
+from tm.compat import to_thread
 from tm.safety import record_file_change
 from tm.tools.base import Tool, ToolContext, ToolResult, text_result
-from tm.tools.path_utils import resolve_path
+from tm.tools.path_utils import resolve_path, write_text_atomic
 
 
 class EditOperation(BaseModel):
@@ -33,7 +35,7 @@ class EditTool(Tool[EditParams]):
         if not path.exists():
             return text_result(f"File not found: {path}", is_error=True)
         try:
-            text = path.read_text(encoding="utf-8")
+            text = await to_thread(path.read_text, encoding="utf-8")
         except OSError as exc:
             return text_result(f"Could not read {path}: {exc}", is_error=True)
 
@@ -57,7 +59,18 @@ class EditTool(Tool[EditParams]):
                 f"[dry-run] would apply {len(args.edits)} edit(s) to {path}"
             )
         try:
-            path.write_text(updated, encoding="utf-8")
+            await write_text_atomic(path, updated)
+        except asyncio.CancelledError:
+            record_file_change(
+                ctx.journal,
+                session=ctx.session,
+                tool="edit",
+                path=path,
+                existed=True,
+                content=text.encode("utf-8"),
+                summary=f"edit {path}",
+            )
+            raise
         except OSError as exc:
             return text_result(f"Could not write {path}: {exc}", is_error=True)
         record_file_change(

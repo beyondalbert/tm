@@ -22,6 +22,5 @@ htmlcov/
 *.local.toml
 .env
 
-# Reference project (local only)
-pi/
-opencode/
+# Reference projects (local only)
+reference/

@@ -43,6 +43,30 @@ async def test_read_missing_and_binary(tmp_path: Path) -> None:
     assert "Binary" in binary.text()
 
 
+async def test_read_image_returns_attachment(tmp_path: Path) -> None:
+    from tm.ai.types import ImageContent
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    (tmp_path / "pic.png").write_bytes(png)
+    result = await ReadTool().execute("1", ReadParams(path="pic.png"), ctx(tmp_path))
+    assert result.is_error is False
+    images = [block for block in result.content if isinstance(block, ImageContent)]
+    assert len(images) == 1
+    assert images[0].mime_type == "image/png"
+    assert "Read image file" in result.text()
+
+
+async def test_write_is_atomic_and_leaves_no_temp_files(tmp_path: Path) -> None:
+    target = tmp_path / "f.txt"
+    target.write_text("old")
+    result = await WriteTool().execute(
+        "1", WriteParams(path="f.txt", content="new\n"), ctx(tmp_path)
+    )
+    assert result.is_error is False
+    assert target.read_text() == "new\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["f.txt"]
+
+
 async def test_read_offset_and_limit(tmp_path: Path) -> None:
     (tmp_path / "f.txt").write_text("a\nb\nc\nd\n")
     result = await ReadTool().execute(

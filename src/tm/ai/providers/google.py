@@ -11,6 +11,12 @@ from typing import Any
 
 from tm.ai.estimate import clamp_max_tokens
 from tm.ai.event_stream import EventStream
+from tm.ai.images import (
+    NON_VISION_TOOL_PLACEHOLDER,
+    NON_VISION_USER_PLACEHOLDER,
+    TOOL_IMAGE_ATTACHED_NOTE,
+    replace_images_with_placeholder,
+)
 from tm.ai.providers.base import Provider, StreamOptions
 from tm.ai.types import (
     AssistantMessage,
@@ -55,43 +61,75 @@ _TOOL_CHOICE_MODES = {
 }
 
 
-def _parts_for_content(content: str | list[Content]) -> list[dict]:
+def _image_part(block: ImageContent) -> dict:
+    return {"inline_data": {"mime_type": block.mime_type, "data": block.data}}
+
+
+def _parts_for_content(content: str | list[Content], *, vision: bool = True) -> list[dict]:
     if isinstance(content, str):
         return [{"text": content}]
+    if not vision:
+        content = replace_images_with_placeholder(
+            list(content), NON_VISION_USER_PLACEHOLDER
+        )
     parts: list[dict] = []
     for block in content:
         if isinstance(block, TextContent):
             parts.append({"text": block.text})
         elif isinstance(block, ImageContent):
-            parts.append(
-                {"inline_data": {"mime_type": block.mime_type, "data": block.data}}
-            )
+            parts.append(_image_part(block))
     return parts
 
 
-def messages_to_google(messages: list[Message]) -> list[dict]:
+def messages_to_google(messages: list[Message], *, vision: bool = True) -> list[dict]:
     contents: list[dict] = []
     pending_tool_results: list[dict] = []
+    pending_images: list[dict] = []
 
     def flush() -> None:
         if pending_tool_results:
             contents.append({"role": "user", "parts": list(pending_tool_results)})
             pending_tool_results.clear()
+        if pending_images:
+            contents.append({"role": "user", "parts": list(pending_images)})
+            pending_images.clear()
 
     for message in messages:
         if isinstance(message, ToolResultMessage):
+            text = message.text()
+            images = [
+                block for block in message.content if isinstance(block, ImageContent)
+            ]
+            if images and vision:
+                text = (text + "\n" if text else "") + TOOL_IMAGE_ATTACHED_NOTE
+                pending_images.append(
+                    {
+                        "text": (
+                            f"Images from tool call {message.tool_call_id} "
+                            f"({message.tool_name}):"
+                        )
+                    }
+                )
+                pending_images.extend(_image_part(block) for block in images)
+            elif images:
+                text = (text + "\n" if text else "") + NON_VISION_TOOL_PLACEHOLDER
             pending_tool_results.append(
                 {
                     "function_response": {
                         "name": message.tool_name,
-                        "response": {"result": message.text(), "is_error": message.is_error},
+                        "response": {"result": text, "is_error": message.is_error},
                     }
                 }
             )
             continue
         flush()
         if isinstance(message, UserMessage):
-            contents.append({"role": "user", "parts": _parts_for_content(message.content)})
+            contents.append(
+                {
+                    "role": "user",
+                    "parts": _parts_for_content(message.content, vision=vision),
+                }
+            )
         elif isinstance(message, AssistantMessage):
             parts: list[dict] = []
             for block in message.content:
@@ -208,7 +246,7 @@ class GoogleProvider(Provider):
             client = self._get_client()
             raw = await client.aio.models.generate_content_stream(
                 model=model.id,
-                contents=messages_to_google(context.messages),
+                contents=messages_to_google(context.messages, vision=model.vision),
                 config=self._build_config(model, context, options),
             )
             stream.push(StartEvent(partial=snapshot()))

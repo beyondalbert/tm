@@ -9,6 +9,7 @@ from tm.ai.types import (
     AssistantMessage,
     AssistantMessageEvent,
     Context,
+    ImageContent,
     Message,
     Model,
     TextContent,
@@ -241,3 +242,29 @@ def test_messages_to_anthropic_groups_tool_results() -> None:
     assert converted[2]["role"] == "user"
     assert len(converted[2]["content"]) == 2
     assert converted[2]["content"][0]["tool_use_id"] == "t1"
+
+
+def test_messages_to_anthropic_attaches_tool_images_after_results() -> None:
+    messages: list[Message] = [
+        AssistantMessage(
+            tool_calls=[ToolCall(id="t1", name="read", arguments={"path": "a"})]
+        ),
+        ToolResultMessage(
+            tool_call_id="t1",
+            tool_name="read",
+            content=[
+                TextContent(text="Read image"),
+                ImageContent(data="AAAA", mime_type="image/png"),
+            ],
+        ),
+    ]
+    converted = messages_to_anthropic(messages)
+    assert converted[1]["role"] == "user"
+    assert converted[1]["content"][0]["type"] == "tool_result"
+    assert "image attached" in converted[1]["content"][0]["content"]
+    assert converted[2]["role"] == "user"
+    assert converted[2]["content"][1]["type"] == "image"
+
+    downgraded = messages_to_anthropic(messages, vision=False)
+    assert len(downgraded) == 2
+    assert "tool image omitted" in downgraded[1]["content"][0]["content"]

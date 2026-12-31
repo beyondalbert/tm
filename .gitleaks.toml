@@ -6,7 +6,7 @@ useDefault = true
 [allowlist]
 description = "Synthetic test values and vendored reference code"
 paths = [
-  '''^pi/''',
+  '''^reference/pi/''',
 ]
 regexes = [
   # Synthetic provider key used in tests/test_cli.py

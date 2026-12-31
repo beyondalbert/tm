@@ -75,6 +75,7 @@ class ShellTool(Tool[ShellParams]):
         elif result.timed_out:
             notes.append(f"timed out after {timeout}s")
         notes.append(f"exit code {result.returncode}")
+        notes.append(f"{result.elapsed:.2f}s")
         parts = [truncation.content] if truncation.content else []
         notice = format_truncation(truncation, full_path=full_path, tail=True)
         if notice:

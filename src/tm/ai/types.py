@@ -113,6 +113,9 @@ class Model(BaseModel):
     context_window: int = 128_000
     max_tokens: int = 8_192
     reasoning: bool = False
+    #: Whether the model accepts image input. Providers downgrade images to a
+    #: text placeholder when this is false.
+    vision: bool = True
     # Optional pricing, USD per 1M tokens. Unset means cost is not reported.
     input_cost: Optional[float] = None
     output_cost: Optional[float] = None

@@ -11,6 +11,7 @@ from typing import Awaitable, Callable, Optional, Union
 from pydantic import BaseModel, ValidationError
 
 from tm.ai.providers.base import Provider, StreamOptions
+from tm.ai.retry import RetryOptions
 from tm.ai.types import (
     AssistantMessage,
     Context,
@@ -115,6 +116,7 @@ class Agent:
         thinking: str = "auto",
         max_turns: int = 300,
         max_retries: int = 3,
+        retry_options: RetryOptions | None = None,
         max_length_continues: int = 3,
         max_length_stalls: int = 2,
         max_repeated_tool_calls: int = 3,
@@ -139,6 +141,7 @@ class Agent:
         self.system_prompt = system_prompt
         self.max_turns = max_turns
         self.max_retries = max_retries
+        self.retry_options = retry_options
         self.max_length_continues = max_length_continues
         self.max_length_stalls = max_length_stalls
         self.max_repeated_tool_calls = max_repeated_tool_calls
@@ -588,6 +591,7 @@ class Agent:
                     hooks=hooks,
                     max_turns=self.max_turns,
                     max_retries=self.max_retries,
+                    retry_options=self.retry_options,
                     max_length_continues=self.max_length_continues,
                     max_length_stalls=self.max_length_stalls,
                     max_repeated_tool_calls=self.max_repeated_tool_calls,

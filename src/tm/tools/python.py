@@ -178,6 +178,7 @@ def _format(prefix: str, result, script: Path, timeout: int | None = None) -> st
     elif result.timed_out:
         notes.append(f"timed out after {timeout}s")
     notes.append(f"exit code {result.returncode}")
+    notes.append(f"{result.elapsed:.2f}s")
     notes.append(f"script {script}")
     parts = []
     if prefix:

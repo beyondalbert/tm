@@ -9,6 +9,7 @@ from tm.ai.types import (
     AssistantMessage,
     AssistantMessageEvent,
     Context,
+    ImageContent,
     Message,
     Model,
     TextContent,
@@ -193,3 +194,28 @@ def test_messages_to_google_groups_tool_results() -> None:
     assert converted[2]["role"] == "user"
     assert len(converted[2]["parts"]) == 2
     assert converted[2]["parts"][0]["function_response"]["name"] == "read"
+
+
+def test_messages_to_google_attaches_tool_images_after_results() -> None:
+    messages: list[Message] = [
+        AssistantMessage(
+            tool_calls=[ToolCall(id="1", name="read", arguments={"path": "a"})]
+        ),
+        ToolResultMessage(
+            tool_call_id="1",
+            tool_name="read",
+            content=[
+                TextContent(text="Read image"),
+                ImageContent(data="AAAA", mime_type="image/png"),
+            ],
+        ),
+    ]
+    converted = messages_to_google(messages)
+    assert converted[1]["role"] == "user"
+    assert converted[1]["parts"][0]["function_response"]["name"] == "read"
+    assert converted[2]["role"] == "user"
+    assert converted[2]["parts"][1]["inline_data"]["mime_type"] == "image/png"
+
+    downgraded = messages_to_google(messages, vision=False)
+    assert len(downgraded) == 2
+    assert "tool image omitted" in downgraded[1]["parts"][0]["function_response"]["response"]["result"]

@@ -14,6 +14,14 @@ from typing import Awaitable, Callable
 
 from tm.ai.event_stream import EventStream
 from tm.ai.providers.base import StreamOptions
+from tm.ai.retry import (
+    DEFAULT_RETRY_OPTIONS,
+    RETRYABLE_MARKERS,
+    RetryOptions,
+    is_retryable_error,
+    parse_retry_after,
+    retry_delay,
+)
 from tm.ai.types import (
     AssistantMessage,
     AssistantMessageEvent,
@@ -35,6 +43,7 @@ from tm.core.events import (
     AgentEndEvent,
     AgentEvent,
     AgentStartEvent,
+    MessageDiscardEvent,
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
@@ -99,42 +108,16 @@ class LoopHooks:
 
 _UPDATE_EVENTS = (TextDeltaEvent, ThinkingDeltaEvent, ToolCallDeltaEvent)
 
-#: Substrings that mark a provider error as transient (safe to retry).
-_RETRYABLE_MARKERS = (
-    "connection",
-    "connect",
-    "timeout",
-    "timed out",
-    "temporarily",
-    "temporary",
-    "rate limit",
-    "429",
-    "internal server error",
-    "502",
-    "503",
-    "504",
-    "overloaded",
-    "unavailable",
-    "reset by peer",
-    "getaddrinfo",
-    "network",
-    "timedout",
-    "ssl",
-    "handshake",
-    "broken pipe",
-    "server error",
-)
+#: Kept as module-level aliases for callers and tests that patch them.
+_RETRYABLE_MARKERS = RETRYABLE_MARKERS
 
 
 def _is_retryable_error(message: str | None) -> bool:
-    if not message:
-        return False
-    text = message.lower()
-    return any(marker in text for marker in _RETRYABLE_MARKERS)
+    return is_retryable_error(message)
 
 
 def _retry_delay(attempt: int) -> float:
-    return min(2.0**attempt, 30.0)
+    return retry_delay(attempt)
 
 
 def _is_tool_choice_error(message: str | None) -> bool:
@@ -454,6 +437,7 @@ async def agent_loop(
     hooks: LoopHooks,
     max_turns: int = 300,
     max_retries: int = 3,
+    retry_options: RetryOptions | None = None,
     max_length_continues: int = 3,
     max_length_stalls: int = 2,
     max_repeated_tool_calls: int = 3,
@@ -463,6 +447,7 @@ async def agent_loop(
 ) -> LoopResult:
     telemetry = telemetry or NoopTelemetry()
     context = context or TelemetryContext(trace_id="")
+    retry_options = retry_options or DEFAULT_RETRY_OPTIONS
     history = list(messages)
     await hooks.emit(AgentStartEvent())
     turn = 0
@@ -554,7 +539,12 @@ async def agent_loop(
                 and _is_retryable_error(assistant.error_message)
             ):
                 attempt += 1
-                delay = _retry_delay(attempt)
+                retry_after = parse_retry_after(assistant.error_message)
+                if retry_after is not None:
+                    delay = retry_options.schedule(attempt, retry_after)
+                else:
+                    delay = _retry_delay(attempt)
+                await hooks.emit(MessageDiscardEvent())
                 await hooks.notice(
                     _t("notice.network_retry", delay=f"{delay:g}", n=attempt, max=max_retries),
                     "warning",
@@ -570,6 +560,7 @@ async def agent_loop(
                 if attempt < max_retries:
                     attempt += 1
                     delay = _retry_delay(attempt)
+                    await hooks.emit(MessageDiscardEvent())
                     await hooks.notice(
                         _t(
                             "notice.empty_retry",

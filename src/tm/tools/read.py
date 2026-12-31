@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import base64
 from typing import Optional
 
 from pydantic import BaseModel
 
+from tm.ai.images import detect_image_mime
+from tm.ai.types import ImageContent, TextContent
 from tm.compat import to_thread
 from tm.tools.base import Tool, ToolContext, ToolResult, text_result
 from tm.tools.path_utils import resolve_path
 from tm.tools.truncate import format_size, truncate_head
+
+#: Largest image sent inline to the model.
+_MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
 class ReadParams(BaseModel):
@@ -21,7 +27,8 @@ class ReadTool(Tool[ReadParams]):
     description = (
         "Read a UTF-8 text file, with optional 1-based offset and line limit. "
         "Output is truncated to the first 2000 lines or 50KB; when truncated, "
-        "continue with the offset shown in the result."
+        "continue with the offset shown in the result. Images (png, jpeg, gif, "
+        "webp, bmp) are sent as attachments."
     )
     parameters_model = ReadParams
     replay_safe = True
@@ -50,6 +57,24 @@ class ReadTool(Tool[ReadParams]):
             stat = path.stat()
         except OSError as exc:
             return text_result(f"Could not read {path}: {exc}", is_error=True)
+
+        image_mime = detect_image_mime(data)
+        if image_mime is not None:
+            if len(data) > _MAX_IMAGE_BYTES:
+                return text_result(
+                    f"Image too large ({format_size(len(data))} > "
+                    f"{format_size(_MAX_IMAGE_BYTES)}): {path}",
+                    is_error=True,
+                )
+            return ToolResult(
+                content=[
+                    TextContent(text=f"Read image file {path} [{image_mime}]"),
+                    ImageContent(
+                        data=base64.b64encode(data).decode("ascii"),
+                        mime_type=image_mime,
+                    ),
+                ]
+            )
 
         if b"\x00" in data[:8000]:
             return text_result(f"Binary file, not shown: {path}", is_error=True)

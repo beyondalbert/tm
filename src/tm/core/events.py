@@ -37,6 +37,12 @@ class MessageEndEvent(AgentEvent):
     message: Message
 
 
+class MessageDiscardEvent(AgentEvent):
+    """A streamed partial reply was abandoned (for example before a retry)."""
+
+    type: Literal["message_discard"] = "message_discard"
+
+
 class ToolExecutionStartEvent(AgentEvent):
     type: Literal["tool_execution_start"] = "tool_execution_start"
     tool_call_id: str
@@ -85,6 +91,7 @@ __all__ = [
     "AgentEvent",
     "AgentNoticeEvent",
     "AgentStartEvent",
+    "MessageDiscardEvent",
     "MessageEndEvent",
     "MessageStartEvent",
     "MessageUpdateEvent",

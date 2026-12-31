@@ -56,6 +56,7 @@ from tm.core.events import (
     AgentEvent,
     AgentNoticeEvent,
     AgentStartEvent,
+    MessageDiscardEvent,
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
@@ -1469,6 +1470,11 @@ class TMPromptApp(App[None]):
             self._current.set_expanded(self._expanded)
             self._current_mounted = False
             self._last_stream_render = 0.0
+        elif isinstance(event, MessageDiscardEvent):
+            if self._current is not None and self._current_mounted:
+                await self._current.remove()
+            self._current = None
+            self._current_mounted = False
         elif isinstance(event, MessageUpdateEvent):
             if self._current is not None:
                 thinking = event.message.thinking()

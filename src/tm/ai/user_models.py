@@ -75,6 +75,7 @@ def _merge_model(pid: str, raw: dict, existing: Model | None, base_url: str | No
         ),
         max_tokens=int(raw.get("max_tokens", existing.max_tokens if existing else DEFAULT_MAX_TOKENS)),
         reasoning=bool(raw.get("reasoning", existing.reasoning if existing else False)),
+        vision=bool(raw.get("vision", existing.vision if existing else True)),
         input_cost=_optional_float(raw, "input_cost", existing.input_cost if existing else None),
         output_cost=_optional_float(raw, "output_cost", existing.output_cost if existing else None),
         cache_read_cost=_optional_float(

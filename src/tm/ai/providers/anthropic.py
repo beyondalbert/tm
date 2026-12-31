@@ -12,6 +12,12 @@ from typing import Any
 
 from tm.ai.estimate import clamp_max_tokens
 from tm.ai.event_stream import EventStream
+from tm.ai.images import (
+    NON_VISION_TOOL_PLACEHOLDER,
+    NON_VISION_USER_PLACEHOLDER,
+    TOOL_IMAGE_ATTACHED_NOTE,
+    replace_images_with_placeholder,
+)
 from tm.ai.providers.base import Provider, StreamOptions
 from tm.ai.types import (
     AssistantMessage,
@@ -67,50 +73,83 @@ def _parse_arguments(raw: str) -> dict:
     return value if isinstance(value, dict) else {"value": value}
 
 
-def _blocks_to_anthropic(content: str | list[Content]) -> list[dict]:
+def _image_block(block: ImageContent) -> dict:
+    return {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": block.mime_type,
+            "data": block.data,
+        },
+    }
+
+
+def _blocks_to_anthropic(content: str | list[Content], *, vision: bool = True) -> list[dict]:
     if isinstance(content, str):
         return [{"type": "text", "text": content}]
+    if not vision:
+        content = replace_images_with_placeholder(
+            list(content), NON_VISION_USER_PLACEHOLDER
+        )
     blocks: list[dict] = []
     for block in content:
         if isinstance(block, TextContent):
             blocks.append({"type": "text", "text": block.text})
         elif isinstance(block, ImageContent):
-            blocks.append(
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": block.mime_type,
-                        "data": block.data,
-                    },
-                }
-            )
+            blocks.append(_image_block(block))
     return blocks
 
 
-def messages_to_anthropic(messages: list[Message]) -> list[dict]:
+def messages_to_anthropic(messages: list[Message], *, vision: bool = True) -> list[dict]:
     result: list[dict] = []
     pending_tool_results: list[dict] = []
+    pending_images: list[dict] = []
 
     def flush_tool_results() -> None:
         if pending_tool_results:
             result.append({"role": "user", "content": list(pending_tool_results)})
             pending_tool_results.clear()
+        if pending_images:
+            result.append({"role": "user", "content": list(pending_images)})
+            pending_images.clear()
 
     for message in messages:
         if isinstance(message, ToolResultMessage):
+            text = message.text()
+            images = [
+                block for block in message.content if isinstance(block, ImageContent)
+            ]
+            if images and vision:
+                text = (text + "\n" if text else "") + TOOL_IMAGE_ATTACHED_NOTE
+                pending_images.append(
+                    {
+                        "type": "text",
+                        "text": (
+                            f"Images from tool call {message.tool_call_id} "
+                            f"({message.tool_name}):"
+                        ),
+                    }
+                )
+                pending_images.extend(_image_block(block) for block in images)
+            elif images:
+                text = (text + "\n" if text else "") + NON_VISION_TOOL_PLACEHOLDER
             pending_tool_results.append(
                 {
                     "type": "tool_result",
                     "tool_use_id": message.tool_call_id,
-                    "content": message.text(),
+                    "content": text,
                     "is_error": message.is_error,
                 }
             )
             continue
         flush_tool_results()
         if isinstance(message, UserMessage):
-            result.append({"role": "user", "content": _blocks_to_anthropic(message.content)})
+            result.append(
+                {
+                    "role": "user",
+                    "content": _blocks_to_anthropic(message.content, vision=vision),
+                }
+            )
         elif isinstance(message, AssistantMessage):
             blocks: list[dict] = []
             for block in message.content:
@@ -196,7 +235,7 @@ class AnthropicProvider(Provider):
         params: dict[str, Any] = {
             "model": model.id,
             "max_tokens": max_tokens,
-            "messages": messages_to_anthropic(context.messages),
+            "messages": messages_to_anthropic(context.messages, vision=model.vision),
             "stream": True,
         }
         budget = _THINKING_BUDGETS.get(options.thinking or "") if model.reasoning else None

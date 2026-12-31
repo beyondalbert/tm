@@ -24,6 +24,8 @@ class CommandResult:
     returncode: int | None
     timed_out: bool
     aborted: bool
+    #: Seconds from spawn to exit (or to the timeout/abort kill).
+    elapsed: float = 0.0
 
 
 async def _wait_for_exit(
@@ -46,9 +48,10 @@ def _close_transport(proc: asyncio.subprocess.Process) -> None:
             transport.close()
 
 
-async def kill_process_tree(proc: asyncio.subprocess.Process) -> None:
+async def kill_process_tree(proc: asyncio.subprocess.Process) -> bool:
+    """Kill ``proc`` and its children. Returns False if it had already exited."""
     if proc.returncode is not None:
-        return
+        return False
     if os.name == "nt":
         killer = await asyncio.create_subprocess_exec(
             "taskkill",
@@ -80,6 +83,7 @@ async def kill_process_tree(proc: asyncio.subprocess.Process) -> None:
         # process.wait() also waits for inherited stdout handles on Windows, so
         # bound it: a daemon child may keep the pipe open forever.
         await asyncio.wait_for(proc.wait(), timeout=5.0)
+    return True
 
 
 async def run_capture(argv: list[str]) -> tuple[bytes, bytes, int | None]:
@@ -154,6 +158,7 @@ async def stream_command(
         env=env,
     )
 
+    started = time.monotonic()
     chunks: list[str] = []
 
     async def read_output() -> None:
@@ -182,11 +187,18 @@ async def stream_command(
             return
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            # The command may have exited naturally at the same moment the
+            # timer fired. Only a process that is still running counts as a
+            # timeout or abort; otherwise its real exit code is reported.
+            if proc.returncode is not None:
+                return
             if signal is not None and signal.aborted:
                 aborted = True
             else:
                 timed_out = True
-            await kill_process_tree(proc)
+            if not await kill_process_tree(proc):
+                timed_out = False
+                aborted = False
         finally:
             for task in tasks:
                 task.cancel()
@@ -201,6 +213,7 @@ async def stream_command(
                 await _wait_for_exit(proc, timeout=5.0)
                 break
             await asyncio.sleep(0.05)
+        exit_at = time.monotonic()
         # Drain whatever is still buffered, but do not wait for inherited pipe
         # handles to close (for example the adb server).
         try:
@@ -231,6 +244,7 @@ async def stream_command(
         returncode=proc.returncode,
         timed_out=timed_out,
         aborted=aborted,
+        elapsed=max(exit_at - started, 0.0),
     )
 
 

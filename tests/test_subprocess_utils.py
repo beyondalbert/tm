@@ -63,6 +63,16 @@ async def test_stream_command_times_out_hanging_process(tmp_path) -> None:
     )
     assert result.timed_out is True
     assert result.returncode is not None
+    assert result.elapsed >= 0.9
+
+
+async def test_stream_command_reports_elapsed_for_quick_exit(tmp_path) -> None:
+    result = await stream_command(
+        [sys.executable, "-c", "print('ok')"], cwd=tmp_path, timeout=10
+    )
+    assert result.timed_out is False
+    assert result.returncode == 0
+    assert result.elapsed >= 0.0
 
 
 async def test_stream_command_stops_when_a_daemon_inherits_stdout(tmp_path) -> None:

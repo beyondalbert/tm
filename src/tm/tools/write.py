@@ -1,18 +1,13 @@
 from __future__ import annotations
 
-from pathlib import Path
+import asyncio
 
 from pydantic import BaseModel
 
 from tm.compat import to_thread
 from tm.safety import record_file_change
 from tm.tools.base import Tool, ToolContext, ToolResult, text_result
-from tm.tools.path_utils import resolve_path
-
-
-def _write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+from tm.tools.path_utils import resolve_path, write_text_atomic
 
 
 class WriteParams(BaseModel):
@@ -39,7 +34,20 @@ class WriteTool(Tool[WriteParams]):
             except OSError:
                 old = None
         try:
-            await to_thread(_write_text, path, args.content)
+            await write_text_atomic(path, args.content)
+        except asyncio.CancelledError:
+            # The started write finishes before cancellation propagates; keep
+            # the journal in sync so the change remains reversible.
+            record_file_change(
+                ctx.journal,
+                session=ctx.session,
+                tool="write",
+                path=path,
+                existed=existed,
+                content=old,
+                summary=f"write {path}",
+            )
+            raise
         except OSError as exc:
             return text_result(f"Could not write {path}: {exc}", is_error=True)
         record_file_change(

@@ -19,13 +19,22 @@ class ProviderPreset:
     include_usage: bool = True
 
 
-def _m(provider: str, model_id: str, *, context: int, max_tokens: int, reasoning: bool = False) -> Model:
+def _m(
+    provider: str,
+    model_id: str,
+    *,
+    context: int,
+    max_tokens: int,
+    reasoning: bool = False,
+    vision: bool = True,
+) -> Model:
     return Model(
         id=model_id,
         provider=provider,
         context_window=context,
         max_tokens=max_tokens,
         reasoning=reasoning,
+        vision=vision,
     )
 
 
@@ -38,8 +47,8 @@ PRESETS: dict[str, ProviderPreset] = {
         api_key_env=("DEEPSEEK_API_KEY",),
         default_model="deepseek-v4-pro",
         models=(
-            _m("deepseek", "deepseek-v4-pro", context=131_072, max_tokens=8_192, reasoning=True),
-            _m("deepseek", "deepseek-flash", context=131_072, max_tokens=8_192, reasoning=True),
+            _m("deepseek", "deepseek-v4-pro", context=131_072, max_tokens=8_192, reasoning=True, vision=False),
+            _m("deepseek", "deepseek-flash", context=131_072, max_tokens=8_192, reasoning=True, vision=False),
         ),
     ),
     "qwen": ProviderPreset(
@@ -49,9 +58,9 @@ PRESETS: dict[str, ProviderPreset] = {
         api_key_env=("DASHSCOPE_API_KEY", "QWEN_API_KEY"),
         default_model="qwen-plus",
         models=(
-            _m("qwen", "qwen-max", context=131_072, max_tokens=8_192),
-            _m("qwen", "qwen-plus", context=131_072, max_tokens=8_192),
-            _m("qwen", "qwen-turbo", context=131_072, max_tokens=8_192),
+            _m("qwen", "qwen-max", context=131_072, max_tokens=8_192, vision=False),
+            _m("qwen", "qwen-plus", context=131_072, max_tokens=8_192, vision=False),
+            _m("qwen", "qwen-turbo", context=131_072, max_tokens=8_192, vision=False),
         ),
     ),
     "moonshot": ProviderPreset(
@@ -61,10 +70,10 @@ PRESETS: dict[str, ProviderPreset] = {
         api_key_env=("MOONSHOT_API_KEY", "KIMI_API_KEY"),
         default_model="moonshot-v1-32k",
         models=(
-            _m("moonshot", "moonshot-v1-8k", context=8_192, max_tokens=4_096),
-            _m("moonshot", "moonshot-v1-32k", context=32_768, max_tokens=8_192),
-            _m("moonshot", "moonshot-v1-128k", context=131_072, max_tokens=8_192),
-            _m("moonshot", "kimi-latest", context=131_072, max_tokens=8_192),
+            _m("moonshot", "moonshot-v1-8k", context=8_192, max_tokens=4_096, vision=False),
+            _m("moonshot", "moonshot-v1-32k", context=32_768, max_tokens=8_192, vision=False),
+            _m("moonshot", "moonshot-v1-128k", context=131_072, max_tokens=8_192, vision=False),
+            _m("moonshot", "kimi-latest", context=131_072, max_tokens=8_192, vision=False),
         ),
     ),
     "zhipu": ProviderPreset(
@@ -74,9 +83,9 @@ PRESETS: dict[str, ProviderPreset] = {
         api_key_env=("ZHIPUAI_API_KEY", "GLM_API_KEY"),
         default_model="glm-4-plus",
         models=(
-            _m("zhipu", "glm-4-plus", context=131_072, max_tokens=8_192),
-            _m("zhipu", "glm-4-air", context=131_072, max_tokens=8_192),
-            _m("zhipu", "glm-4-flash", context=131_072, max_tokens=8_192),
+            _m("zhipu", "glm-4-plus", context=131_072, max_tokens=8_192, vision=False),
+            _m("zhipu", "glm-4-air", context=131_072, max_tokens=8_192, vision=False),
+            _m("zhipu", "glm-4-flash", context=131_072, max_tokens=8_192, vision=False),
         ),
     ),
     # --- General / local --------------------------------------------------
@@ -129,8 +138,8 @@ PRESETS: dict[str, ProviderPreset] = {
         api_key_env=("SILICONFLOW_API_KEY",),
         default_model="deepseek-ai/DeepSeek-V3",
         models=(
-            _m("siliconflow", "deepseek-ai/DeepSeek-V3", context=65_536, max_tokens=8_192),
-            _m("siliconflow", "Qwen/Qwen2.5-72B-Instruct", context=32_768, max_tokens=8_192),
+            _m("siliconflow", "deepseek-ai/DeepSeek-V3", context=65_536, max_tokens=8_192, vision=False),
+            _m("siliconflow", "Qwen/Qwen2.5-72B-Instruct", context=32_768, max_tokens=8_192, vision=False),
         ),
     ),
     "groq": ProviderPreset(
@@ -140,8 +149,8 @@ PRESETS: dict[str, ProviderPreset] = {
         api_key_env=("GROQ_API_KEY",),
         default_model="llama-3.3-70b-versatile",
         models=(
-            _m("groq", "llama-3.3-70b-versatile", context=128_000, max_tokens=8_192),
-            _m("groq", "llama-3.1-8b-instant", context=128_000, max_tokens=8_192),
+            _m("groq", "llama-3.3-70b-versatile", context=128_000, max_tokens=8_192, vision=False),
+            _m("groq", "llama-3.1-8b-instant", context=128_000, max_tokens=8_192, vision=False),
         ),
     ),
     "openrouter": ProviderPreset(
@@ -167,6 +176,7 @@ PRESETS: dict[str, ProviderPreset] = {
                 "meta-llama/Llama-3.3-70B-Instruct-Turbo",
                 context=131_072,
                 max_tokens=8_192,
+                vision=False,
             ),
         ),
     ),
@@ -188,8 +198,8 @@ PRESETS: dict[str, ProviderPreset] = {
         api_key_env=(),
         default_model="qwen2.5:7b",
         models=(
-            _m("ollama", "qwen2.5:7b", context=32_768, max_tokens=4_096),
-            _m("ollama", "llama3.1:8b", context=131_072, max_tokens=4_096),
+            _m("ollama", "qwen2.5:7b", context=32_768, max_tokens=4_096, vision=False),
+            _m("ollama", "llama3.1:8b", context=131_072, max_tokens=4_096, vision=False),
         ),
     ),
 }

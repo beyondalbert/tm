@@ -4,11 +4,16 @@ from types import SimpleNamespace
 
 from tm.ai.event_stream import EventStream
 from tm.ai.providers.base import StreamOptions
-from tm.ai.providers.openai_compat import OpenAICompatProvider, message_to_openai
+from tm.ai.providers.openai_compat import (
+    OpenAICompatProvider,
+    message_to_openai,
+    messages_to_openai,
+)
 from tm.ai.types import (
     AssistantMessage,
     AssistantMessageEvent,
     Context,
+    ImageContent,
     Model,
     TextContent,
     ToolCall,
@@ -309,6 +314,24 @@ def test_message_to_openai_conversions() -> None:
         )
     )
     assert result == {"role": "tool", "tool_call_id": "t1", "content": "a.txt"}
+
+
+def test_tool_result_images_are_attached_after_tool_results() -> None:
+    image = ImageContent(data="AAAA", mime_type="image/png")
+    message = ToolResultMessage(
+        tool_call_id="t1",
+        tool_name="read",
+        content=[TextContent(text="Read image"), image],
+    )
+    converted = messages_to_openai([message])
+    assert converted[0]["role"] == "tool"
+    assert converted[0]["content"] == "Read image"
+    assert converted[1]["role"] == "user"
+    assert converted[1]["content"][1]["type"] == "image_url"
+
+    downgraded = messages_to_openai([message], vision=False)
+    assert len(downgraded) == 1
+    assert "tool image omitted" in downgraded[0]["content"]
 
 
 async def test_aborted_signal_stops_stream() -> None:
