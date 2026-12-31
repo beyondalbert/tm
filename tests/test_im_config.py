@@ -60,6 +60,51 @@ def test_legacy_public_endpoint_upgrades_to_https(tmp_path: Path, monkeypatch) -
     assert settings.ws_url == "wss://tmim.bdtg.vip/ws"
 
 
+def test_old_public_domain_migrates_to_new_domain(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TM_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "im.toml").write_text(
+        'base_url = "https://tmim.stkg.ltd/v1"\n'
+        'ws_url = "wss://tmim.stkg.ltd/ws"\n'
+        'tcp_addr = "tmim.stkg.ltd:8090"\n',
+        encoding="utf-8",
+    )
+    settings = load_im_settings()
+    assert settings.base_url == "https://tmim.bdtg.vip/v1"
+    assert settings.ws_url == "wss://tmim.bdtg.vip/ws"
+    assert settings.tcp_addr == "tmim.bdtg.vip:8090"
+
+
+def test_old_public_domain_upgrades_schemes_and_bare_ws(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TM_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "im.toml").write_text(
+        'base_url = "http://tmim.stkg.ltd/v1"\n'
+        'ws_url = "tmim.stkg.ltd/ws"\n',
+        encoding="utf-8",
+    )
+    settings = load_im_settings()
+    assert settings.base_url == "https://tmim.bdtg.vip/v1"
+    assert settings.ws_url == "wss://tmim.bdtg.vip/ws"
+
+
+def test_env_old_public_domain_migrates(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TM_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("TM_IM_BASE_URL", "https://tmim.stkg.ltd/v1")
+    settings = load_im_settings()
+    assert settings.base_url == "https://tmim.bdtg.vip/v1"
+
+
+def test_custom_domain_is_not_migrated(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TM_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "im.toml").write_text(
+        'base_url = "https://tmim.example.com/v1"\n'
+        'ws_url = "wss://tmim.example.com/ws"\n',
+        encoding="utf-8",
+    )
+    settings = load_im_settings()
+    assert settings.base_url == "https://tmim.example.com/v1"
+    assert settings.ws_url == "wss://tmim.example.com/ws"
+
+
 def test_realtime_address_defaults() -> None:
     settings = ImSettings(base_url="https://host:8080/v1")
     assert settings.host == "host"

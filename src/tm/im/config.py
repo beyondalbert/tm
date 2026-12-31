@@ -13,7 +13,7 @@ import os
 import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import tomli_w
 
@@ -25,9 +25,8 @@ RESPOND_IN_GROUPS = ("mention", "always", "never")
 ACCEPT_FRIENDS = ("none", "allowlist", "all")
 
 _PUBLIC_BASE_URL = "https://tmim.bdtg.vip/v1"
-_PUBLIC_WS_URL = "wss://tmim.bdtg.vip/ws"
-_LEGACY_PUBLIC_BASE_URL = "http://tmim.bdtg.vip/v1"
-_LEGACY_PUBLIC_WS_URLS = {"ws://tmim.bdtg.vip/ws", "http://tmim.bdtg.vip/ws"}
+_PUBLIC_HOST = "tmim.bdtg.vip"
+_OLD_PUBLIC_HOST = "tmim.stkg.ltd"
 
 
 def im_path() -> Path:
@@ -164,13 +163,42 @@ class ImSettings:
         return f"{scheme}://{netloc}{path}"
 
 
+def _migrate_public_url(value: str, *, websocket: bool) -> str:
+    """Move the old public host to the new domain and force secure schemes."""
+    raw = value.strip()
+    if not raw:
+        return value
+    has_scheme = "://" in raw
+    parsed = urlsplit(raw if has_scheme else f"//{raw}")
+    host = (parsed.hostname or "").lower()
+    if host not in (_PUBLIC_HOST, _OLD_PUBLIC_HOST):
+        return value
+    scheme = "wss" if websocket else "https"
+    netloc = _PUBLIC_HOST
+    if parsed.port and parsed.port not in (80, 443):
+        netloc = f"{_PUBLIC_HOST}:{parsed.port}"
+    return urlunsplit((scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+
+def _migrate_public_tcp_addr(value: str | None) -> str | None:
+    if not value:
+        return value
+    host, sep, port = value.rpartition(":")
+    if sep:
+        if host.lower() != _OLD_PUBLIC_HOST:
+            return value
+        return f"{_PUBLIC_HOST}:{port}"
+    if value.lower() == _OLD_PUBLIC_HOST:
+        return _PUBLIC_HOST
+    return value
+
+
 def _upgrade_public_endpoint(settings: ImSettings) -> None:
-    """Upgrade configs written before the public server enabled HTTPS."""
-    if settings.base_url.rstrip("/") == _LEGACY_PUBLIC_BASE_URL:
-        settings.base_url = _PUBLIC_BASE_URL
-    ws_url = (settings.ws_url or "").strip().rstrip("/")
-    if ws_url in _LEGACY_PUBLIC_WS_URLS:
-        settings.ws_url = _PUBLIC_WS_URL
+    """Upgrade configs written before HTTPS or the public domain move."""
+    settings.base_url = _migrate_public_url(settings.base_url, websocket=False)
+    if settings.ws_url:
+        settings.ws_url = _migrate_public_url(settings.ws_url, websocket=True)
+    settings.tcp_addr = _migrate_public_tcp_addr(settings.tcp_addr)
 
 
 def _from_mapping(settings: ImSettings, data: dict) -> ImSettings:
@@ -194,8 +222,6 @@ def load_im_settings(path: Path | None = None, *, apply_env: bool = True) -> ImS
         with contextlib.suppress(OSError, TOMLDecodeError):
             _from_mapping(settings, read_toml(target))
 
-    _upgrade_public_endpoint(settings)
-
     if apply_env:
         if env := os.environ.get("TM_IM_BASE_URL"):
             settings.base_url = env
@@ -213,6 +239,8 @@ def load_im_settings(path: Path | None = None, *, apply_env: bool = True) -> ImS
             settings.ack_reply = env
         if env := os.environ.get("TM_IM_BUSY_REPLY"):
             settings.busy_reply = env
+
+    _upgrade_public_endpoint(settings)
 
     settings.allow_tools = _normalize_choice(settings.allow_tools, ALLOW_TOOLS, "full")
     settings.respond_in_groups = _normalize_choice(
