@@ -24,10 +24,10 @@ ALLOW_TOOLS = ("none", "read_only", "full")
 RESPOND_IN_GROUPS = ("mention", "always", "never")
 ACCEPT_FRIENDS = ("none", "allowlist", "all")
 
-_PUBLIC_BASE_URL = "https://tmim.stkg.ltd/v1"
-_PUBLIC_WS_URL = "wss://tmim.stkg.ltd/ws"
-_LEGACY_PUBLIC_BASE_URL = "http://tmim.stkg.ltd/v1"
-_LEGACY_PUBLIC_WS_URLS = {"ws://tmim.stkg.ltd/ws", "http://tmim.stkg.ltd/ws"}
+_PUBLIC_BASE_URL = "https://tmim.bdtg.vip/v1"
+_PUBLIC_WS_URL = "wss://tmim.bdtg.vip/ws"
+_LEGACY_PUBLIC_BASE_URL = "http://tmim.bdtg.vip/v1"
+_LEGACY_PUBLIC_WS_URLS = {"ws://tmim.bdtg.vip/ws", "http://tmim.bdtg.vip/ws"}
 
 
 def im_path() -> Path:

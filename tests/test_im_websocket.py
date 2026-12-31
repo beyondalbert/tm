@@ -50,21 +50,21 @@ def test_rfc_accept_vector() -> None:
 
 
 def test_websocket_url_normalization() -> None:
-    http = ImSettings(base_url="http://tmim.stkg.ltd/v1", ws_url="tmim.stkg.ltd/ws")
-    assert http.websocket_url() == "ws://tmim.stkg.ltd/ws"
-    https = ImSettings(base_url="https://tmim.stkg.ltd/v1", ws_url="tmim.stkg.ltd/ws")
-    assert https.websocket_url() == "wss://tmim.stkg.ltd/ws"
+    http = ImSettings(base_url="http://tmim.bdtg.vip/v1", ws_url="tmim.bdtg.vip/ws")
+    assert http.websocket_url() == "ws://tmim.bdtg.vip/ws"
+    https = ImSettings(base_url="https://tmim.bdtg.vip/v1", ws_url="tmim.bdtg.vip/ws")
+    assert https.websocket_url() == "wss://tmim.bdtg.vip/ws"
     explicit = ImSettings(ws_url="wss://host:9000/custom")
     assert explicit.websocket_url() == "wss://host:9000/custom"
     # A full REST-style URL is converted to ws/wss (not left as http://...).
-    assert ImSettings(ws_url="http://tmim.stkg.ltd/ws").websocket_url() == "ws://tmim.stkg.ltd/ws"
-    assert ImSettings(ws_url="https://tmim.stkg.ltd/ws").websocket_url() == "wss://tmim.stkg.ltd/ws"
+    assert ImSettings(ws_url="http://tmim.bdtg.vip/ws").websocket_url() == "ws://tmim.bdtg.vip/ws"
+    assert ImSettings(ws_url="https://tmim.bdtg.vip/ws").websocket_url() == "wss://tmim.bdtg.vip/ws"
     # A doubled scheme (e.g. from an earlier bug) is recovered.
-    assert ImSettings(ws_url="ws://http://tmim.stkg.ltd/ws").websocket_url() == "ws://tmim.stkg.ltd/ws"
+    assert ImSettings(ws_url="ws://http://tmim.bdtg.vip/ws").websocket_url() == "ws://tmim.bdtg.vip/ws"
 
 
 def test_websocket_url_defaults_to_host_ws() -> None:
-    assert ImSettings().websocket_url() == "wss://tmim.stkg.ltd/ws"
+    assert ImSettings().websocket_url() == "wss://tmim.bdtg.vip/ws"
     https = ImSettings(base_url="https://example.com/v1")
     assert https.websocket_url() == "wss://example.com/ws"
     # An explicit tcp_addr opts into native TCP when ws_url is unset.

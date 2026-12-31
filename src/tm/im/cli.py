@@ -156,7 +156,7 @@ def run(
     ),
     tcp_addr: Optional[str] = typer.Option(None, "--tcp-addr", help="Realtime host:port."),
     ws_url: Optional[str] = typer.Option(
-        None, "--ws-url", help="Realtime WebSocket URL (e.g. tmim.stkg.ltd/ws)."
+        None, "--ws-url", help="Realtime WebSocket URL (e.g. tmim.bdtg.vip/ws)."
     ),
     allow_tools: Optional[str] = typer.Option(
         None, "--allow-tools", help="none | read_only | full."
@@ -417,7 +417,7 @@ def login(
     base_url: Optional[str] = typer.Option(None, "--base-url", help="REST base URL."),
     tcp_addr: Optional[str] = typer.Option(None, "--tcp-addr", help="Realtime host:port."),
     ws_url: Optional[str] = typer.Option(
-        None, "--ws-url", help="Realtime WebSocket URL (e.g. tmim.stkg.ltd/ws)."
+        None, "--ws-url", help="Realtime WebSocket URL (e.g. tmim.bdtg.vip/ws)."
     ),
     config: Optional[str] = typer.Option(None, "--config", help="Config name or path."),
 ) -> None:
@@ -480,7 +480,7 @@ def start(
     ),
     tcp_addr: Optional[str] = typer.Option(None, "--tcp-addr", help="Realtime host:port."),
     ws_url: Optional[str] = typer.Option(
-        None, "--ws-url", help="Realtime WebSocket URL (e.g. tmim.stkg.ltd/ws)."
+        None, "--ws-url", help="Realtime WebSocket URL (e.g. tmim.bdtg.vip/ws)."
     ),
     allow_tools: Optional[str] = typer.Option(
         None, "--allow-tools", help="none | read_only | full."
@@ -603,13 +603,13 @@ def _validate_bare_name(name: str) -> None:
 @config_app.command("new")
 def config_new(
     name: str = typer.Argument(..., help="Config name (stored at <config>/configs/<name>.toml)."),
-    base_url: str = typer.Option("https://tmim.stkg.ltd/v1", "--base-url", help="REST base URL."),
+    base_url: str = typer.Option("https://tmim.bdtg.vip/v1", "--base-url", help="REST base URL."),
     api_key: Optional[str] = typer.Option(
         None, "--api-key", help="Agent api_key (prompted if omitted)."
     ),
     tcp_addr: Optional[str] = typer.Option(None, "--tcp-addr", help="Realtime host:port."),
     ws_url: Optional[str] = typer.Option(
-        None, "--ws-url", help="Realtime WebSocket URL (e.g. tmim.stkg.ltd/ws)."
+        None, "--ws-url", help="Realtime WebSocket URL (e.g. tmim.bdtg.vip/ws)."
     ),
     allow_tools: str = typer.Option("full", "--allow-tools", help="none | read_only | full."),
     respond_in_groups: str = typer.Option(

@@ -113,7 +113,7 @@ def test_is_localhost_url() -> None:
     assert is_localhost_url("http://127.0.0.1:11434/v1") is True
     assert is_localhost_url("http://localhost:8000/v1") is True
     assert is_localhost_url("http://[::1]:8080/v1") is True
-    assert is_localhost_url("http://tmim.stkg.ltd/v1") is False
+    assert is_localhost_url("http://tmim.bdtg.vip/v1") is False
     assert is_localhost_url(None) is False
 
 

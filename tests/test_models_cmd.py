@@ -33,7 +33,7 @@ def _write_local_models(path: Path) -> None:
         """[providers.local_llm]
 name = "local_llm"
 api = "openai-completions"
-base_url = "http://llg.stkg.ltd/v1"
+base_url = "http://llg.bdtg.vip/v1"
 default_model = "Qwen3.8-Flash-Next"
 models_mode = "replace"
 
