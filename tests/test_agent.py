@@ -560,6 +560,41 @@ async def test_streaming_repetition_stops_the_run() -> None:
     assert ends and ends[-1].stop_reason == "loop"
 
 
+async def test_streaming_normal_code_blocks_do_not_stop_the_run() -> None:
+    text = (
+        "Here is the plan for the configuration helpers.\n\n"
+        "```python\ndef load_config(path):\n    return path.read_text()\n```\n\n"
+        "The first block reads the configuration file from disk. It keeps the "
+        "existing error handling and only changes the return type so callers can "
+        "inspect the raw text before parsing it.\n\n"
+        "```python\ndef save_config(path, data):\n    path.write_text(data)\n```\n\n"
+        "The second block writes the updated configuration back to disk. The "
+        "caller is responsible for validating the data before saving it, and "
+        "the helper deliberately avoids any hidden formatting or encoding logic.\n\n"
+        "```python\ndef reset_config(path):\n    path.unlink(missing_ok=True)\n```\n\n"
+        "The third block removes the configuration file when the user asks for "
+        "a reset. All three helpers are small and independent, so they can be "
+        "tested separately without starting the full application.\n"
+    )
+
+    def stream_fn(model, context, options) -> EventStream:
+        stream: EventStream = EventStream()
+        first = AssistantMessage(content=[TextContent(text=text[:200])])
+        stream.push(StartEvent(partial=first))
+        for end in range(400, len(text) + 1, 400):
+            partial = AssistantMessage(content=[TextContent(text=text[:end])])
+            stream.push(TextDeltaEvent(partial=partial, delta=text[end - 400 : end]))
+        final = AssistantMessage(content=[TextContent(text=text)], stop_reason="stop")
+        stream.push(DoneEvent(partial=final, message=final))
+        stream.end(final)
+        return stream
+
+    agent = Agent(MODEL, stream_fn=stream_fn)
+    await agent.prompt("go")
+
+    assert agent.last_stop_reason == "stop"
+
+
 async def test_raw_tool_markup_stops_the_run() -> None:
     leaked = AssistantMessage(
         content=[

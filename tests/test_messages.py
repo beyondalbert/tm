@@ -214,6 +214,63 @@ def test_repeated_url_fragments_are_not_sentences() -> None:
     assert is_looping_text(text) is False
 
 
+def test_normal_answer_with_repeated_code_fences_is_not_a_loop() -> None:
+    text = (
+        "Here is the plan.\n\n"
+        "```python\ndef a():\n    return 1\n```\n\n"
+        "Some explanation.\n\n"
+        "```python\ndef b():\n    return 2\n```\n\n"
+        "More explanation.\n\n"
+        "```python\ndef c():\n    return 3\n```\n"
+    )
+    assert is_looping_text(text) is False
+
+
+def test_repeated_lines_separated_by_prose_are_not_a_loop() -> None:
+    text = (
+        "The first section explains the setup.\n\n"
+        "This is a shared note.\n\n"
+        "The second section explains the build.\n\n"
+        "This is a shared note.\n\n"
+        "The third section explains the tests.\n\n"
+        "This is a shared note.\n"
+    )
+    assert is_looping_text(text) is False
+
+
+def test_separated_planning_lines_with_different_steps_are_not_a_loop() -> None:
+    text = "\n".join(
+        f"Let me check the {name} module before editing."
+        for name in ("auth", "store", "router", "tui", "cli", "tools", "config", "session")
+    )
+    assert is_looping_text(text) is False
+
+
+def test_normal_use_of_loop_phrases_is_not_a_loop() -> None:
+    text = "\n".join(
+        [
+            "客户端在用户点击按钮后发出请求。",
+            "服务端收到请求后发出响应。",
+            "网关会把请求转发出去并发出日志。",
+            "重试逻辑在失败后再次发出请求。",
+            "监控系统会发出告警通知。",
+            "最后客户端发出关闭连接的通知。",
+            "以上流程覆盖了完整的请求生命周期。",
+        ]
+    )
+    assert is_looping_text(text) is False
+
+
+def test_alternating_repeated_block_is_a_loop() -> None:
+    text = "Let me check the file.\nI will run the command.\n" * 6
+    assert is_looping_text(text) is True
+
+
+def test_repeated_code_lines_inside_a_fence_are_a_loop() -> None:
+    text = "```python\n" + "print('x')\n" * 20 + "```\n"
+    assert is_looping_text(text) is True
+
+
 def test_looping_thinking_is_stripped_but_tool_calls_kept() -> None:
     assistant = AssistantMessage(
         content=[ThinkingContent(thinking="Let me check the file. " * 40)],

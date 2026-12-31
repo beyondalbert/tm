@@ -139,53 +139,152 @@ def similar_signatures(first: str, second: str) -> bool:
     )
 
 
+def _split_prose_and_code(text: str) -> tuple[list[str], list[str]]:
+    """Split non-empty lines into prose and fenced-code lines.
+
+    Fence markers are dropped. Code is checked separately with a much higher
+    repetition threshold: normal answers often contain several code blocks or
+    repeated statements, which are not a loop.
+    """
+    prose: list[str] = []
+    code: list[str] = []
+    in_code = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_code = not in_code
+            continue
+        if not stripped:
+            continue
+        if in_code:
+            code.append(stripped)
+        else:
+            prose.append(stripped)
+    return prose, code
+
+
+def _has_repeated_cycle(
+    keys: list[str], *, min_repeats: int, max_period: int = 1
+) -> bool:
+    """Whether ``keys`` contains a consecutive repeated block.
+
+    ``period`` 1 is the same line repeated; larger periods catch a short block
+    (for example two alternating lines) repeated several times. Repetition must
+    be consecutive, so the same sentence appearing in unrelated parts of a long
+    answer is not treated as a loop.
+    """
+    for period in range(1, max_period + 1):
+        needed = min_repeats * period
+        if len(keys) < needed:
+            continue
+        for start in range(0, len(keys) - needed + 1):
+            block = keys[start : start + period]
+            if all(
+                keys[start + offset] == block[offset % period]
+                for offset in range(needed)
+            ):
+                return True
+    return False
+
+
 def is_looping_text(text: str) -> bool:
     """Whether assistant text is a degenerate repetition loop.
 
-    Detects raw tool-call markup, the same line repeated several times, and a
-    run of planning sentences that only rephrase the next step. Such text is
-    persisted when a run is stopped, but sending it back makes the model
-    continue the same loop on the next turn. Strip it from the request.
+    Detects raw tool-call markup, a consecutive run of repeated lines or
+    sentences, and a run of planning sentences that only rephrase the next
+    step. Such text is persisted when a run is stopped, but sending it back
+    makes the model continue the same loop on the next turn. Strip it from the
+    request.
+
+    Repetition must be local and dense. Counting identical lines or sentences
+    across the whole reply falsely flags normal long answers with code blocks,
+    tables, or reasoning that revisits a phrase.
     """
     if not text:
         return False
     if has_raw_tool_markup(text):
         return True
-    lowered = text.lower()
-    lines = [line.strip() for line in text.splitlines() if len(line.strip()) >= 8]
-    if lines:
-        if Counter(lines).most_common(1)[0][1] >= 5:
+    prose_lines, code_lines = _split_prose_and_code(text)
+    if prose_lines:
+        exact_lines = [line for line in prose_lines if len(line) >= 8]
+        if _has_repeated_cycle(exact_lines, min_repeats=5):
             return True
-        normalized = Counter(_normalized_line(line) for line in lines)
-        if normalized.most_common(1)[0][1] >= _NORMALIZED_LINE_REPEATS:
+        normalized_lines = [
+            key
+            for line in prose_lines
+            if len(line) >= 8
+            for key in (_normalized_line(line),)
+            if key
+        ]
+        if _has_repeated_cycle(
+            normalized_lines, min_repeats=_NORMALIZED_LINE_REPEATS, max_period=3
+        ):
             return True
+    if code_lines:
+        code_keys = [
+            key
+            for line in code_lines
+            if len(line) >= 8
+            for key in (_normalized_line(line),)
+            if key
+        ]
+        if _has_repeated_cycle(code_keys, min_repeats=8):
+            return True
+
+    prose_text = "\n".join(prose_lines)
     sentences = [
         sentence.strip()
-        for sentence in _SENTENCE_SPLIT_RE.split(text)
+        for sentence in _SENTENCE_SPLIT_RE.split(prose_text)
         if len(sentence.strip()) >= _SENTENCE_MIN_CHARS
         and (" " in sentence.strip() or _CJK_RE.search(sentence))
     ]
     if sentences:
-        normalized_sentences = Counter(
-            _normalize_text(_normalized_line(sentence)) for sentence in sentences
-        )
-        if normalized_sentences.most_common(1)[0][1] >= _SENTENCE_REPEATS:
+        normalized_sentences = [
+            key
+            for sentence in sentences
+            for key in (_normalize_text(_normalized_line(sentence)),)
+            if key
+        ]
+        if _has_repeated_cycle(
+            normalized_sentences,
+            min_repeats=_SENTENCE_REPEATS,
+            max_period=3,
+        ):
             return True
+
     # A long reasoning trace naturally contains many "Let me check ..." lines
-    # separated by other prose. Only a consecutive run of planning lines is a
-    # loop; counting them across the whole text cancels normal reasoning.
+    # separated by other prose. Only a consecutive run of planning lines that
+    # also rephrase the same step is a loop.
     planning_run = 0
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.lower().lstrip("-*0123456789. ").startswith(_PLAN_PREFIXES):
-            planning_run += 1
+    planning_key: str | None = None
+    for line in prose_lines:
+        if line.lower().lstrip("-*0123456789. ").startswith(_PLAN_PREFIXES):
+            key = _normalize_text(_normalized_line(line))
+            if planning_key is not None and similar_signatures(planning_key, key):
+                planning_run += 1
+            else:
+                planning_run = 1
+            planning_key = key
             if planning_run >= _PLANNING_LINES:
                 return True
         else:
             planning_run = 0
-    return sum(lowered.count(marker) for marker in _LOOP_PHRASES) >= 6
+            planning_key = None
+
+    lowered = prose_text.lower()
+    phrase_run = 0
+    for line in prose_lines:
+        if any(marker in line.lower() for marker in _LOOP_PHRASES):
+            phrase_run += 1
+            if phrase_run >= 6:
+                return True
+        else:
+            phrase_run = 0
+    for marker in _LOOP_PHRASES:
+        count = lowered.count(marker)
+        if count >= 6 and count * len(marker) >= len(prose_text) * 0.4:
+            return True
+    return False
 
 
 def _message_is_looping(message: AssistantMessage) -> bool:
